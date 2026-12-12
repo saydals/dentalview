@@ -13,3 +13,8 @@ release/
 .env
 .env.local
 *.log
+
+# 인증 토큰 (절대 커밋 금지)
+task/
+token.txt
+tokken.txt
