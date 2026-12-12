@@ -178,6 +178,29 @@ export default function App() {
 
   const closeViewer = useCallback(() => setViewerIndex(null), []);
 
+  // 변환으로 파일이 .mp4 로 교체됨: 목록 항목을 새 경로/이름으로 갱신하고 썸네일 재생성
+  const handleConverted = useCallback(
+    (oldPath: string, newPath: string) => {
+      const newName = newPath.split(/[\\/]/).pop() || newPath;
+      setMedia((prev) =>
+        prev.map((m) =>
+          m.path === oldPath ? { ...m, path: newPath, name: newName, thumbUrl: undefined, state: 'pending' as const } : m,
+        ),
+      );
+      // 새 이름으로 썸네일 생성 (폴더 정보는 경로에서 도출)
+      const folderPath = newPath.slice(0, newPath.length - newName.length).replace(/[\\/]+$/, '');
+      if (!folderPath) return;
+      const entry: MediaFile = {
+        name: newName, kind: 'video', path: newPath, size: 0, mod: 0,
+        thumbPath: '', state: 'pending',
+      };
+      loadThumbnails({ id: folderPath, name: '', path: folderPath }, [entry], thumbSize, (name, url) => {
+        setMedia((prev) => prev.map((m) => (m.name === name ? { ...m, thumbUrl: url ?? undefined, state: url ? ('ready' as const) : ('error' as const) } : m)));
+      }, () => false).catch(() => {});
+    },
+    [thumbSize],
+  );
+
   if (exited) {
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-4 bg-slate-950 text-slate-300">
@@ -251,7 +274,7 @@ export default function App() {
       )}
 
       {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer key={media[viewerIndex].name} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} />
+        <FullViewer key={media[viewerIndex].name} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} />
       )}
     </div>
   );

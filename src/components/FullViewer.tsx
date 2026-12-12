@@ -8,6 +8,8 @@ interface Props {
   mode: ViewMode;
   onIndex: (i: number) => void;
   onExit: () => void;
+  /** 변환으로 원본이 .mp4 로 교체됐음을 부모에게 알림 (목록 갱신 + 썸네일 재생성용) */
+  onConverted?: (oldPath: string, newPath: string) => void;
 }
 
 type Tool = 'red' | 'yellow' | 'blue' | 'arrow' | null;
@@ -89,7 +91,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
   }
 }
 
-export default function FullViewer({ items, index, mode, onIndex, onExit }: Props) {
+export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted }: Props) {
   const item = items[index];
   const originalUrl = 'media://file/' + encodeURIComponent(item.path);
   // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
@@ -98,8 +100,17 @@ export default function FullViewer({ items, index, mode, onIndex, onExit }: Prop
     if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); return; }
     let cancelled = false;
     setUrl('');
-    window.api.ensurePlayable(item.path)
-      .then((u) => { if (!cancelled) setUrl(u); })
+    const srcPath = item.path;
+    window.api.ensurePlayable(srcPath)
+      .then((u) => {
+        if (cancelled) return;
+        setUrl(u);
+        // 변환본 경로를 디코딩해 부모에 알림 (원본이 .mp4 로 교체됨)
+        try {
+          const newPath = decodeURIComponent(new URL(u).pathname.replace(/^\//, ''));
+          if (newPath && newPath !== srcPath) onConverted?.(srcPath, newPath);
+        } catch { /* 무시 */ }
+      })
       .catch(() => { if (!cancelled) setUrl(originalUrl); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

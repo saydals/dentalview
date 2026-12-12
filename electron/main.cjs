@@ -179,29 +179,73 @@ function toVideoThumbArgs(src, out, thumbSize) {
     '-vf', `scale=${box}:${box}:force_original_aspect_ratio=decrease`, '-q:v', '3', out];
 }
 
-// Chromium 이 재생 못 하는 포맷을 MP4(H.264/AAC)로 변환해 .dv_playable 캐시에 저장
+// ---- 재생 가능 변환 (같은 이름 .mp4 로 교체, 성공 시 원본 삭제) ----
+// ffmpeg 로 스트림 정보만 읽어 코덱을 판별한다 (ffprobe 대체)
+function probeStreams(filePath) {
+  return new Promise((resolve) => {
+    const bin = ffmpegPath();
+    if (!bin) { resolve(null); return; }
+    const proc = spawn(bin, ['-hide_banner', '-i', filePath], { windowsHide: true });
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d; });
+    proc.on('error', () => resolve(null));
+    proc.on('close', () => {
+      const v = /Stream #\d+:\d+.*Video:\s*([A-Za-z0-9_]+)/.exec(err);
+      const a = /Stream #\d+:\d+.*Audio:\s*([A-Za-z0-9_]+)/.exec(err);
+      resolve({ video: v ? v[1].toLowerCase() : null, audio: a ? a[1].toLowerCase() : null });
+    });
+  });
+}
+const isH264 = (c) => c === 'h264';
+const isAac = (c) => c === 'aac' || c === null;
+
+async function pathExists(p) { try { await fs.stat(p); return true; } catch { return false; } }
+
+// 변환본을 <name>.mp4 (충돌 시 <name> (1).mp4 ...) 로 배치하고 TEMP 검증 후 원본 삭제
+async function convertAndReplace(filePath) {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath).replace(/\.[^.]+$/, '');
+  let target = path.join(dir, base + '.mp4');
+  for (let n = 1; await pathExists(target); n++) target = path.join(dir, `${base} (${n}).mp4`);
+
+  const tmp = target + '.tmp.mp4';
+  const streams = await probeStreams(filePath);
+  const copyOnly = streams && isH264(streams.video) && isAac(streams.audio);
+  const args = copyOnly
+    ? ['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', tmp]
+    : ['-y', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23',
+       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp];
+  await runFfmpeg(args);
+
+  // 검증: 파일 존재/크기 + MP4 시그니처(ftyp) 확인 후에만 교체·삭제 진행
+  const tst = await fs.stat(tmp).catch(() => null);
+  if (!tst || tst.size === 0) throw new Error('transcode empty');
+  const head = Buffer.alloc(12);
+  const fh = await fs.open(tmp, 'r');
+  try { await fh.read(head, 0, 12, 0); } finally { await fh.close(); }
+  if (head.toString('ascii', 4, 8) !== 'ftyp') throw new Error('not an mp4');
+
+  if (await pathExists(target)) throw new Error('target appeared during transcode');
+  await fs.copyFile(tmp, target);
+  await fs.rm(tmp, { force: true }).catch(() => {});
+  // 교체 성공 후에만 원본 삭제 (실패하면 원본 유지) + 구 썸네일/인덱스 정리 (새 .mp4 이름으로 재생성됨)
+  await fs.rm(filePath, { force: true }).catch(() => {});
+  const old = path.basename(filePath);
+  await fs.rm(path.join(dir, THUMB_DIR, old + '.jpg'), { force: true }).catch(() => {});
+  const idx = await readThumbIndex(dir);
+  if (idx && idx.items[old]) { delete idx.items[old]; await writeThumbIndex(dir, idx); }
+  return target;
+}
+
 const inFlight = new Map();
+// 재생용 URL 보장: 브라우저 재생 가능 포맷이면 그대로, 아니면 변환해 같은 폴더의 .mp4 로 교체하고 그 URL 반환
 async function ensurePlayable(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (BROWSER_VID_EXTS.includes(ext)) return mediaUrl(filePath);
   if (inFlight.has(filePath)) return inFlight.get(filePath);
   const p = (async () => {
-    const dir = path.dirname(filePath);
-    const cacheDir = path.join(dir, '.dv_playable');
-    await fs.mkdir(cacheDir, { recursive: true });
-    const base = path.basename(filePath).replace(/\.[^.]+$/, '');
-    const out = path.join(cacheDir, base + '.mp4');
-    const st = await fs.stat(out).catch(() => null);
-    const srcSt = await fs.stat(filePath).catch(() => null);
-    if (st && srcSt && st.mtimeMs >= srcSt.mtimeMs && st.size > 0) return mediaUrl(out);
-    const tmp = out + '.tmp.mp4';
-    await runFfmpeg(['-y', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-      '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k',
-      '-movflags', '+faststart', tmp]);
-    const tst = await fs.stat(tmp).catch(() => null);
-    if (!tst || tst.size === 0) throw new Error('transcode empty');
-    await fs.rename(tmp, out).catch(async () => { await fs.copyFile(tmp, out); await fs.rm(tmp, { force: true }).catch(() => {}); });
-    return mediaUrl(out);
+    const replaced = await convertAndReplace(filePath);
+    return mediaUrl(replaced);
   })();
   inFlight.set(filePath, p);
   try { return await p; } finally { inFlight.delete(filePath); }
