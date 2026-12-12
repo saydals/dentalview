@@ -16,4 +16,11 @@ contextBridge.exposeInMainWorld('api', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
   quit: () => ipcRenderer.invoke('app:quit'),
+  getWindowState: () => ipcRenderer.invoke('window:getState'),
+  toggleFullscreen: () => ipcRenderer.invoke('window:toggleFullscreen'),
+  onWindowStateChanged: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('window:stateChanged', handler);
+    return () => ipcRenderer.removeListener('window:stateChanged', handler);
+  },
 });

@@ -40,6 +40,9 @@ export interface DentalApi {
   getSettings(): Promise<Record<string, any>>;
   setSetting(key: string, value: any): Promise<boolean>;
   quit(): Promise<void>;
+  getWindowState(): Promise<{ fullscreen: boolean }>;
+  toggleFullscreen(): Promise<{ fullscreen: boolean }>;
+  onWindowStateChanged(cb: (state: { fullscreen: boolean }) => void): () => void;
 }
 
 declare global {

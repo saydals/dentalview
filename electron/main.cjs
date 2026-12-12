@@ -248,6 +248,8 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 900, minHeight: 600,
     title: 'Dental Viewer', autoHideMenuBar: true,
+    // 실행 시 항상 전체화면으로 시작 (우상단 버튼으로 창모드 전환 가능)
+    fullscreen: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, nodeIntegration: false,
@@ -296,6 +298,23 @@ app.whenReady().then(() => {
     const s = readSettings(); s[key] = value; await writeSettings(s); return true;
   });
   ipcMain.handle('app:quit', () => app.quit());
+  // 창 전체화면 토글 (우상단 네모 버튼용)
+  const sendWindowState = (win) => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send('window:stateChanged', { fullscreen: win.isFullScreen() });
+  };
+  ipcMain.handle('window:getState', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    return { fullscreen: !!win && win.isFullScreen() };
+  });
+  ipcMain.handle('window:toggleFullscreen', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!win) return { fullscreen: false };
+    win.setFullScreen(!win.isFullScreen());
+    const state = { fullscreen: win.isFullScreen() };
+    sendWindowState(win);
+    return state;
+  });
 
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

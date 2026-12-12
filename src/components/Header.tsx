@@ -76,7 +76,24 @@ const iconCls = 'w-4 h-4';
 export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, onOpen, onExit, onResetThumbs, rootName }: Props) {
   const [menu, setMenu] = useState<'thumb' | 'view' | null>(null);
   const [draft, setDraft] = useState(thumbSize);
+  const [isFullscreen, setIsFullscreen] = useState(true);
   useEffect(() => setDraft(thumbSize), [thumbSize]);
+
+  useEffect(() => {
+    let cancelled = false;
+    window.api?.getWindowState?.()
+      .then((s) => { if (!cancelled && s) setIsFullscreen(!!s.fullscreen); })
+      .catch(() => {});
+    const off = window.api?.onWindowStateChanged?.((s) => setIsFullscreen(!!s.fullscreen));
+    return () => { cancelled = true; off?.(); };
+  }, []);
+
+  const toggleWindowMode = async () => {
+    try {
+      const s = await window.api.toggleFullscreen();
+      if (s) setIsFullscreen(!!s.fullscreen);
+    } catch { /* 무시 */ }
+  };
 
   const commit = (n: number) => {
     setMenu(null);
@@ -210,7 +227,27 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
         Exit
       </button>
 
-      <div className="ml-auto text-xs text-slate-400 truncate max-w-80">{rootName ? `📁 ${rootName}` : ''}</div>
+      <div className="ml-auto flex items-center gap-2">
+        <span className="text-xs text-slate-400 truncate max-w-80">{rootName ? `📁 ${rootName}` : ''}</span>
+        <button
+          onClick={toggleWindowMode}
+          className="w-10 h-10 shrink-0 rounded-md border border-slate-600 text-slate-200 hover:bg-slate-700 hover:text-white flex items-center justify-center"
+          title={isFullscreen ? '창모드로 전환' : '전체화면으로 전환'}
+          aria-label={isFullscreen ? '창모드로 전환' : '전체화면으로 전환'}
+        >
+          {isFullscreen ? (
+            // 전체화면 중: 창모드 아이콘 (네모)
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="3" y="5" width="18" height="14" rx="1" />
+            </svg>
+          ) : (
+            // 창모드 중: 전체화면 아이콘 (네모 + 모서리)
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
+            </svg>
+          )}
+        </button>
+      </div>
     </header>
   );
 }
