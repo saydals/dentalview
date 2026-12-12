@@ -425,7 +425,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
 
   const penBtn = (t: PenColor, label: string) => (
     <ToolBtn key={t} active={tool === t} onClick={() => selectTool(t)} label={label}>
-      <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke={COLORS[t]} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke={COLORS[t]} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 20h9" />
         <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" fill={COLORS[t]} fillOpacity="0.25" />
       </svg>
@@ -562,41 +562,41 @@ onLoadedMetadata={(e) => {
       </div>
 
       {/* 오른쪽 툴바 */}
-      <div className="w-[76px] shrink-0 bg-slate-900 border-l border-slate-700 flex flex-col items-center py-3 gap-2">
+      <div className="w-[114px] shrink-0 bg-slate-900 border-l border-slate-700 flex flex-col items-center py-[18px] gap-3 text-[16px]">
         <button
           onClick={handleExit}
-          className="w-14 py-2 rounded-lg bg-slate-800 hover:bg-red-600 text-white flex flex-col items-center gap-0.5 transition-colors"
+          className="w-[84px] py-3 rounded-[10px] bg-slate-800 hover:bg-red-600 text-white flex flex-col items-center gap-1 transition-colors"
           title="Exit (Esc)"
         >
-          <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
             <path d="M18 6L6 18M6 6l12 12" />
           </svg>
-          <span className="text-[11px]">Exit</span>
+          <span className="text-[17px] leading-none">Exit</span>
         </button>
         <div className="w-10 h-px bg-slate-700 my-1" />
         {penBtn('red', '빨간펜')}
         {penBtn('yellow', '노란펜')}
         {penBtn('blue', '파란펜')}
         <ToolBtn active={tool === 'arrow'} onClick={() => selectTool('arrow')} label="화살표">
-          <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke={COLORS[lastColor]} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke={COLORS[lastColor]} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 19L18 6" />
             <path d="M9 6h9v9" />
           </svg>
         </ToolBtn>
         <div className="w-10 h-px bg-slate-700 my-1" />
         <ToolBtn active={false} onClick={eraseAll} label="지우개" disabled={strokes.length === 0 && !draft}>
-          <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L11 20" />
             <path d="M7 11l6 6" />
           </svg>
         </ToolBtn>
         <div className="w-10 h-px bg-slate-700 my-1" />
 
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="flex flex-col items-center gap-2">
           <button
             disabled={index === 0}
             onClick={() => onIndex(index - 1)}
-            className="w-14 py-1.5 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-sm"
+            className="w-[84px] py-2 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-[21px] leading-none"
             title="이전 (←)"
           >
             ◀
@@ -604,7 +604,7 @@ onLoadedMetadata={(e) => {
           <button
             disabled={index >= items.length - 1}
             onClick={() => onIndex(index + 1)}
-            className="w-14 py-1.5 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-sm"
+            className="w-[84px] py-2 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-[21px] leading-none"
             title="다음 (→)"
           >
             ▶
@@ -633,12 +633,12 @@ function ToolBtn({
       onClick={onClick}
       disabled={disabled}
       title={label}
-      className={`w-14 py-2 rounded-lg flex flex-col items-center gap-0.5 transition-colors disabled:opacity-40 ${
+      className={`w-[84px] py-3 rounded-[10px] flex flex-col items-center gap-1 transition-colors disabled:opacity-40 ${
         active ? 'bg-cyan-600 text-white ring-2 ring-cyan-300' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
       }`}
     >
       {children}
-      <span className="text-[11px] leading-none">{label}</span>
+      <span className="text-[17px] leading-none">{label}</span>
     </button>
   );
 }
