@@ -5,12 +5,20 @@ export type { FolderEntry, MediaFile };
 export type Kind = 'image' | 'video';
 export const THUMB_DIR = '.dv_thumbs';
 
+const BROWSER_VID_EXTS = ['.mp4', '.mov'];
+
 export function classify(name: string): Kind | null {
   if (!name || name.startsWith('.')) return null;
   const l = name.toLowerCase();
   if (l.endsWith('.jpg') || l.endsWith('.jpeg')) return 'image';
-  if (l.endsWith('.mp4') || l.endsWith('.avi') || l.endsWith('.wmv')) return 'video';
+  if (['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'].some((e) => l.endsWith(e))) return 'video';
   return null;
+}
+
+/** Chromium 이 자체 디코딩 가능한 동영상 확장자인가 */
+export function isBrowserVideo(nameOrPath: string): boolean {
+  const l = nameOrPath.toLowerCase();
+  return BROWSER_VID_EXTS.some((e) => l.endsWith(e));
 }
 
 /** 파일 경로 → media:// URL (동영상 시킹을 위해 range 지원 프로토콜 사용) */
@@ -115,6 +123,12 @@ export async function loadThumbnails(
       return;
     }
     try {
+      // Chromium 이 못 읽는 포맷(avi/wmv/flv/mkv 등)은 메인 프로세스의 ffmpeg 로 썸네일 추출
+      if (m.kind === 'video' && !isBrowserVideo(m.name)) {
+        const thumbUrl = await window.api.videoThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
+        if (!isCancelled()) onUpdate(m.name, thumbUrl);
+        return;
+      }
       const url = fileUrl(m.path);
       const blob = m.kind === 'image' ? await imageThumb(url, thumbSize) : await videoThumb(url, thumbSize);
       if (isCancelled()) return;

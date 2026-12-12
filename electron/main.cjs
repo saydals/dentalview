@@ -3,14 +3,27 @@ const { app, BrowserWindow, dialog, ipcMain, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { createReadStream, readFileSync } = require('fs');
+const { spawn } = require('child_process');
+
+// ffmpeg-static 바이너리 경로 (asar 내부에서는 app.asar.unpacked 로 치환해 실제 파일 실행)
+function ffmpegPath() {
+  try {
+    const p = require('ffmpeg-static');
+    if (!p) return null;
+    return app.isPackaged ? p.replace('app.asar', 'app.asar.unpacked') : p;
+  } catch { return null; }
+}
 
 const THUMB_DIR = '.dv_thumbs';
 const INDEX_NAME = 'index.json';
 const IMG_EXTS = ['.jpg', '.jpeg'];
-const VID_EXTS = ['.mp4', '.avi', '.wmv'];
+const VID_EXTS = ['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'];
+// Chromium 이 자체 디코딩 가능한 확장자만 렌더러에서 처리하고, 나머지는 ffmpeg 로 위임
+const BROWSER_VID_EXTS = ['.mp4', '.mov'];
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
   '.mp4': 'video/mp4', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
+  '.flv': 'video/x-flv', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
 };
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
@@ -130,6 +143,70 @@ async function checkThumb(dirPath, thumbSize, list) {
   return { ready, sameOpt };
 }
 
+const runFfmpeg = (args) =>
+  new Promise((resolve, reject) => {
+    const bin = ffmpegPath();
+    if (!bin) { reject(new Error('ffmpeg unavailable')); return; }
+    const proc = spawn(bin, args, { windowsHide: true });
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d; });
+    proc.on('error', reject);
+    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}: ${err.slice(-500)}`))));
+  });
+
+// 동영상 썸네일을 ffmpeg 로 추출해 .dv_thumbs 에 저장하고 media:// URL 반환
+async function videoThumb(dirPath, name, thumbSize, meta) {
+  const src = path.join(dirPath, name);
+  const td = path.join(dirPath, THUMB_DIR);
+  await fs.mkdir(td, { recursive: true });
+  const out = path.join(td, name + '.jpg');
+  const tmp = out + '.tmp.jpg';
+  const args = toVideoThumbArgs(src, tmp, thumbSize);
+  await runFfmpeg(args);
+  const st = await fs.stat(tmp).catch(() => null);
+  if (!st || st.size === 0) throw new Error('ffmpeg thumb empty');
+  await fs.rename(tmp, out).catch(async () => { await fs.copyFile(tmp, out); await fs.rm(tmp, { force: true }).catch(() => {}); });
+  const idx = (await readThumbIndex(dirPath)) || { version: 1, size: thumbSize, items: {} };
+  if (idx.size !== thumbSize) { idx.version = 1; idx.size = thumbSize; idx.items = {}; }
+  idx.items[name] = meta;
+  await writeThumbIndex(dirPath, idx);
+  return mediaUrl(out);
+}
+
+function toVideoThumbArgs(src, out, thumbSize) {
+  const box = Math.max(16, Math.floor(thumbSize) || 170);
+  return ['-y', '-ss', '1', '-i', src, '-frames:v', '1', '-update', '1',
+    '-vf', `scale=${box}:${box}:force_original_aspect_ratio=decrease`, '-q:v', '3', out];
+}
+
+// Chromium 이 재생 못 하는 포맷을 MP4(H.264/AAC)로 변환해 .dv_playable 캐시에 저장
+const inFlight = new Map();
+async function ensurePlayable(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (BROWSER_VID_EXTS.includes(ext)) return mediaUrl(filePath);
+  if (inFlight.has(filePath)) return inFlight.get(filePath);
+  const p = (async () => {
+    const dir = path.dirname(filePath);
+    const cacheDir = path.join(dir, '.dv_playable');
+    await fs.mkdir(cacheDir, { recursive: true });
+    const base = path.basename(filePath).replace(/\.[^.]+$/, '');
+    const out = path.join(cacheDir, base + '.mp4');
+    const st = await fs.stat(out).catch(() => null);
+    const srcSt = await fs.stat(filePath).catch(() => null);
+    if (st && srcSt && st.mtimeMs >= srcSt.mtimeMs && st.size > 0) return mediaUrl(out);
+    const tmp = out + '.tmp.mp4';
+    await runFfmpeg(['-y', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k',
+      '-movflags', '+faststart', tmp]);
+    const tst = await fs.stat(tmp).catch(() => null);
+    if (!tst || tst.size === 0) throw new Error('transcode empty');
+    await fs.rename(tmp, out).catch(async () => { await fs.copyFile(tmp, out); await fs.rm(tmp, { force: true }).catch(() => {}); });
+    return mediaUrl(out);
+  })();
+  inFlight.set(filePath, p);
+  try { return await p; } finally { inFlight.delete(filePath); }
+}
+
 async function saveThumb(dirPath, name, buffer, thumbSize, meta) {
   const td = path.join(dirPath, THUMB_DIR);
   await fs.mkdir(td, { recursive: true });
@@ -144,6 +221,7 @@ async function saveThumb(dirPath, name, buffer, thumbSize, meta) {
 async function deleteMediaIn(dirPath, name) {
   await fs.rm(path.join(dirPath, name), { force: true });
   await fs.rm(path.join(dirPath, THUMB_DIR, name + '.jpg'), { force: true });
+  await fs.rm(path.join(dirPath, '.dv_playable', name.replace(/\.[^.]+$/, '') + '.mp4'), { force: true });
   const idx = await readThumbIndex(dirPath);
   if (idx && idx.items[name]) { delete idx.items[name]; await writeThumbIndex(dirPath, idx); }
 }
@@ -204,6 +282,9 @@ app.whenReady().then(() => {
   ipcMain.handle('fs:checkThumbs', async (_e, dirPath, thumbSize, list) => checkThumb(dirPath, thumbSize, list));
   ipcMain.handle('fs:saveThumb', async (_e, dirPath, name, base64, thumbSize, meta) =>
     saveThumb(dirPath, name, Buffer.from(base64, 'base64'), thumbSize, meta));
+  ipcMain.handle('fs:videoThumb', async (_e, dirPath, name, thumbSize, meta) =>
+    videoThumb(dirPath, name, thumbSize, meta));
+  ipcMain.handle('fs:ensurePlayable', async (_e, filePath) => ensurePlayable(filePath));
   ipcMain.handle('fs:deleteMedia', async (_e, dirPath, name) => { await deleteMediaIn(dirPath, name); return true; });
   ipcMain.handle('fs:moveMedia', async (_e, srcDir, dstDir, name) => { await moveMedia(srcDir, dstDir, name); return true; });
   ipcMain.handle('fs:clearThumbs', async (_e, dirPath) => {

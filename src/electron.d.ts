@@ -32,6 +32,8 @@ export interface DentalApi {
   listMedia(dirPath: string): Promise<MediaFile[]>;
   checkThumbs(dirPath: string, thumbSize: number, list: MediaFile[]): Promise<{ ready: Record<string, string>; sameOpt: boolean }>;
   saveThumb(dirPath: string, name: string, base64: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string>;
+  videoThumb(dirPath: string, name: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string>;
+  ensurePlayable(filePath: string): Promise<string>;
   deleteMedia(dirPath: string, name: string): Promise<boolean>;
   moveMedia(srcDir: string, dstDir: string, name: string): Promise<boolean>;
   clearThumbs(dirPath: string): Promise<boolean>;

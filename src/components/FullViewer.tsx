@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MediaFile } from '../lib/media';
+import { isBrowserVideo, type MediaFile } from '../lib/media';
 import type { ViewMode } from '../lib/storage';
 
 interface Props {
@@ -91,7 +91,19 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
 
 export default function FullViewer({ items, index, mode, onIndex, onExit }: Props) {
   const item = items[index];
-const url = 'media://file/' + encodeURIComponent(item.path);
+  const originalUrl = 'media://file/' + encodeURIComponent(item.path);
+  // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
+  const [url, setUrl] = useState<string>(item.kind === 'video' && !isBrowserVideo(item.name) ? '' : originalUrl);
+  useEffect(() => {
+    if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); return; }
+    let cancelled = false;
+    setUrl('');
+    window.api.ensurePlayable(item.path)
+      .then((u) => { if (!cancelled) setUrl(u); })
+      .catch(() => { if (!cancelled) setUrl(originalUrl); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.path]);
 
 const areaRef = useRef<HTMLDivElement>(null);
 const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -425,6 +437,13 @@ const videoRef = useRef<HTMLVideoElement>(null);
       {/* 뷰어 영역 */}
       <div ref={areaRef} className="relative flex-1 overflow-hidden bg-black">
 <div style={wrapperStyle}>
+{!url && item.kind === 'video' && item.thumbUrl && (
+  <img src={item.thumbUrl} alt={item.name} draggable={false}
+    style={{ width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
+)}
+{!url && item.kind === 'video' && (
+  <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/60 z-10 px-4 text-center">재생 가능한 형식으로 변환 중…</div>
+)}
 {url && item.kind === 'image' && (
   <img
     ref={imgRef}

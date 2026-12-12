@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('api', {
   checkThumbs: (dirPath, thumbSize, list) => ipcRenderer.invoke('fs:checkThumbs', dirPath, thumbSize, list),
   saveThumb: (dirPath, name, base64, thumbSize, meta) =>
     ipcRenderer.invoke('fs:saveThumb', dirPath, name, base64, thumbSize, meta),
+  videoThumb: (dirPath, name, thumbSize, meta) =>
+    ipcRenderer.invoke('fs:videoThumb', dirPath, name, thumbSize, meta),
+  ensurePlayable: (filePath) => ipcRenderer.invoke('fs:ensurePlayable', filePath),
   deleteMedia: (dirPath, name) => ipcRenderer.invoke('fs:deleteMedia', dirPath, name),
   moveMedia: (srcDir, dstDir, name) => ipcRenderer.invoke('fs:moveMedia', srcDir, dstDir, name),
   clearThumbs: (dirPath) => ipcRenderer.invoke('fs:clearThumbs', dirPath),
