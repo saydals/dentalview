@@ -41,6 +41,8 @@ function drawFit(src: CanvasImageSource, w: number, h: number, box: number): HTM
 
 async function imageThumb(url: string, box: number): Promise<Blob> {
   const img = new Image();
+  // media:// 는 cross-origin 이므로 CORS 모드로 로딩해야 캔버스가 taint 되지 않는다 (toBlob 가능)
+  img.crossOrigin = 'anonymous';
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
     img.onerror = () => reject(new Error('image load failed'));
@@ -51,6 +53,7 @@ async function imageThumb(url: string, box: number): Promise<Blob> {
 
 async function videoThumb(url: string, box: number): Promise<Blob> {
   const v = document.createElement('video');
+  v.crossOrigin = 'anonymous';
   v.muted = true;
   v.preload = 'auto';
   v.playsInline = true;
@@ -129,7 +132,8 @@ export async function loadThumbnails(
       }
       if (!isCancelled()) onUpdate(m.name, displayUrl);
     } catch {
-      if (!isCancelled()) onUpdate(m.name, null);
+      // 썸네일 생성 실패(지원되지 않는 코덱 등) 시 원본을 그대로 표시해 빈 화면을 방지
+      if (!isCancelled()) onUpdate(m.name, fileUrl(m.path));
     }
   };
 

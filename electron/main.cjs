@@ -45,6 +45,9 @@ function fileResponse(filePath, req) {
   return new Promise((resolve) => {
     fs.stat(filePath).then((st) => {
       const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+      // media:// 는 페이지(file:// / http://localhost:5173)와 cross-origin 이므로
+      // 캔버스 taint 를 막기 위해 CORS 허용 헤더를 반드시 붙인다 (crossOrigin='anonymous' 로딩용).
+      const cors = { 'Access-Control-Allow-Origin': '*' };
       const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
       if (m && (m[1] !== '' || m[2] !== '')) {
         let start = m[1] === '' ? 0 : parseInt(m[1], 10);
@@ -52,20 +55,20 @@ function fileResponse(filePath, req) {
         if (Number.isNaN(start)) start = 0;
         if (Number.isNaN(end) || end >= st.size) end = st.size - 1;
         if (start > end || st.size === 0) {
-          resolve(new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${st.size}` } }));
+          resolve(new Response(null, { status: 416, headers: { ...cors, 'Content-Range': `bytes */${st.size}` } }));
           return;
         }
         resolve(new Response(createReadStream(filePath, { start, end }), {
           status: 206,
-          headers: { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes' },
+          headers: { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', ...cors },
         }));
       } else {
         resolve(new Response(createReadStream(filePath), {
           status: 200,
-          headers: { 'Content-Type': type, 'Content-Length': String(st.size), 'Accept-Ranges': 'bytes' },
+          headers: { 'Content-Type': type, 'Content-Length': String(st.size), 'Accept-Ranges': 'bytes', ...cors },
         }));
       }
-    }).catch(() => resolve(new Response(null, { status: 404 })));
+    }).catch(() => resolve(new Response(null, { status: 404, headers: { 'Access-Control-Allow-Origin': '*' } })));
   });
 }
 
@@ -176,6 +179,12 @@ function createWindow() {
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   return win;
 }
+
+// media:// 스킴을 privileged 로 등록해야 BrowserWindow 에서 하위 리소스로 로딩할 수 있다.
+// (registerSchemesAsPrivileged 는 app 'ready' 전에 호출해야 적용된다)
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
 
 app.whenReady().then(() => {
   protocol.handle('media', (req) => {
