@@ -115,7 +115,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
   const [view, setViewState] = useState<View>({ z: 1, px: 0, py: 0 });
   const [tool, setTool] = useState<Tool>(null);
   const [lastColor, setLastColor] = useState<PenColor>('red');
-  const [isFullscreen, setIsFullscreen] = useState(true);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [draft, setDraft] = useState<Stroke | null>(null);
   const [cursor, setCursor] = useState('default');
@@ -365,22 +364,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
     setCursor(next ? 'crosshair' : 'default');
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    window.api?.getWindowState?.()
-      .then((s) => { if (!cancelled && s) setIsFullscreen(!!s.fullscreen); })
-      .catch(() => {});
-    const off = window.api?.onWindowStateChanged?.((s) => setIsFullscreen(!!s.fullscreen));
-    return () => { cancelled = true; off?.(); };
-  }, []);
-
-  const toggleWindowMode = useCallback(async () => {
-    try {
-      const s = await window.api.toggleFullscreen();
-      if (s) setIsFullscreen(!!s.fullscreen);
-    } catch { /* 무시 */ }
-  }, []);
-
   const handleExit = useCallback(() => {
     (window as any).__fvJustExited = Date.now();
     (window as any).__fvWheelSteps = 0;
@@ -593,25 +576,15 @@ onLoadedMetadata={(e) => {
           </svg>
         </ToolBtn>
         <div className="w-10 h-px bg-slate-700 my-1" />
-        <ToolBtn active={!isFullscreen} onClick={toggleWindowMode} label={isFullscreen ? '창모드' : '전체화면'}>
-          {isFullscreen ? (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="3" y="5" width="18" height="14" rx="1" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
-            </svg>
-          )}
-        </ToolBtn>
         <ToolBtn active={false} onClick={eraseAll} label="지우개" disabled={strokes.length === 0 && !draft}>
           <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8l8.2-8.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L11 20" />
             <path d="M7 11l6 6" />
           </svg>
         </ToolBtn>
+        <div className="w-10 h-px bg-slate-700 my-1" />
 
-        <div className="mt-auto flex flex-col items-center gap-1.5">
+        <div className="flex flex-col items-center gap-1.5">
           <button
             disabled={index === 0}
             onClick={() => onIndex(index - 1)}
