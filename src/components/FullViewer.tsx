@@ -281,11 +281,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
       return;
     }
     if (e.button !== 0) return;
-    // 왼쪽 더블클릭으로 전체화면 닫기 (그리기/이동보다 우선)
-    if (e.detail >= 2) {
-      handleExit();
-      return;
-    }
     if (item.kind === 'video' && playing) return;
     const p = toImg(e);
     const w = 4 / (geo.current.base * viewRef.current.z);
@@ -494,6 +489,14 @@ onLoadedMetadata={(e) => {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onDoubleClick={(e) => {
+            // 왼쪽 더블클릭으로 전체화면 닫기. 첫 클릭으로 그려진 점은 버리고 종료한다.
+            e.preventDefault();
+            e.stopPropagation();
+            drag.current = null;
+            updateDraft(null);
+            handleExit();
+          }}
           onContextMenu={(e) => e.preventDefault()}
         />
 
