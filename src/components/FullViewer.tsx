@@ -250,7 +250,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
 
   // 포인터 상호작용
   const rightDownRef = useRef(false);
-  const lastRightClickRef = useRef(0);
   const drag = useRef<
     | null
     | { kind: 'pan'; sx: number; sy: number; px: number; py: number }
@@ -272,16 +271,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
       (window as any).__fvRightDown = true;
       e.preventDefault();
       e.stopPropagation();
-      const now = Date.now();
-      if (now - lastRightClickRef.current < 400) {
-        (window as any).__fvJustExited = Date.now();
-        setTimeout(() => {
-          (window as any).__fvJustExited = 0;
-          onExit();
-        }, 120);
-        return;
-      }
-      lastRightClickRef.current = now;
       // pan only for images
       if (item.kind === 'image') {
         const v = viewRef.current;
@@ -292,6 +281,11 @@ const videoRef = useRef<HTMLVideoElement>(null);
       return;
     }
     if (e.button !== 0) return;
+    // 왼쪽 더블클릭으로 전체화면 닫기 (그리기/이동보다 우선)
+    if (e.detail >= 2) {
+      handleExit();
+      return;
+    }
     if (item.kind === 'video' && playing) return;
     const p = toImg(e);
     const w = 4 / (geo.current.base * viewRef.current.z);

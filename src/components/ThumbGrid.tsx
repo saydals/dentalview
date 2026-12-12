@@ -62,7 +62,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
           <button
             key={m.name}
             draggable
-            onClick={() => onOpen(i)}
+            onDoubleClick={() => onOpen(i)}
             onDragStart={(e) => {
               e.dataTransfer.setData('text/plain', String(i));
               e.dataTransfer.effectAllowed = 'move';
