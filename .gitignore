@@ -1,0 +1,15 @@
+# 로컬 이미지 폴더 (용량 큼, 저장소 제외)
+image/
+
+# 의존성 및 빌드 산출물
+node_modules/
+dist/
+release/
+
+# TypeScript 빌드 정보
+*.tsbuildinfo
+
+# 환경 변수 및 로그
+.env
+.env.local
+*.log

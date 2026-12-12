@@ -1,0 +1,156 @@
+// Electron 렌더러 미디어 유틸: 메인 프로세스(window.api)를 통한 폴더 스캔 / 썸네일 생성
+import type { FolderEntry, MediaFile } from '../electron';
+
+export type { FolderEntry, MediaFile };
+export type Kind = 'image' | 'video';
+export const THUMB_DIR = '.dv_thumbs';
+
+export function classify(name: string): Kind | null {
+  if (!name || name.startsWith('.')) return null;
+  const l = name.toLowerCase();
+  if (l.endsWith('.jpg') || l.endsWith('.jpeg')) return 'image';
+  if (l.endsWith('.mp4') || l.endsWith('.avi') || l.endsWith('.wmv')) return 'video';
+  return null;
+}
+
+/** 파일 경로 → media:// URL (동영상 시킹을 위해 range 지원 프로토콜 사용) */
+export function fileUrl(absPath: string): string {
+  return 'media://file/' + encodeURIComponent(absPath);
+}
+
+function canvasToBlob(c: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) =>
+    c.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/jpeg', 0.85),
+  );
+}
+
+function drawFit(src: CanvasImageSource, w: number, h: number, box: number): HTMLCanvasElement {
+  const scale = Math.min(box / w, box / h, 1);
+  const cw = Math.max(1, Math.round(w * scale));
+  const ch = Math.max(1, Math.round(h * scale));
+  const c = document.createElement('canvas');
+  c.width = cw;
+  c.height = ch;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, cw, ch);
+  return c;
+}
+
+async function imageThumb(url: string, box: number): Promise<Blob> {
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('image load failed'));
+    img.src = url;
+  });
+  return canvasToBlob(drawFit(img, img.naturalWidth, img.naturalHeight, box));
+}
+
+async function videoThumb(url: string, box: number): Promise<Blob> {
+  const v = document.createElement('video');
+  v.muted = true;
+  v.preload = 'auto';
+  v.playsInline = true;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('video timeout')), 10000);
+      v.onloadeddata = () => { clearTimeout(t); resolve(); };
+      v.onerror = () => { clearTimeout(t); reject(new Error('video error')); };
+      v.src = url;
+    });
+    const target = Math.min(1, (v.duration || 1) * 0.1);
+    if (target > 0 && isFinite(target)) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 4000);
+        v.onseeked = () => { clearTimeout(t); resolve(); };
+        v.currentTime = target;
+      });
+    }
+    return await canvasToBlob(drawFit(v, v.videoWidth, v.videoHeight, box));
+  } finally {
+    v.removeAttribute('src');
+    v.load();
+  }
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result);
+      resolve(s.slice(s.indexOf(',') + 1));
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+export async function loadThumbnails(
+  folder: FolderEntry,
+  list: MediaFile[],
+  thumbSize: number,
+  onUpdate: (name: string, url: string | null) => void,
+  isCancelled: () => boolean,
+): Promise<void> {
+  const dirPath = folder.path;
+  let ready: Record<string, string> = {};
+  let canWrite = true;
+  try {
+    const res = await window.api.checkThumbs(dirPath, thumbSize, list);
+    ready = res.ready || {};
+  } catch {
+    canWrite = false;
+  }
+
+  const process = async (m: MediaFile) => {
+    if (isCancelled()) return;
+    if (ready[m.name]) {
+      onUpdate(m.name, ready[m.name]);
+      return;
+    }
+    try {
+      const url = fileUrl(m.path);
+      const blob = m.kind === 'image' ? await imageThumb(url, thumbSize) : await videoThumb(url, thumbSize);
+      if (isCancelled()) return;
+      let displayUrl: string;
+      if (canWrite) {
+        try {
+          const b64 = await blobToBase64(blob);
+          displayUrl = await window.api.saveThumb(dirPath, m.name, b64, thumbSize, { size: m.size, mod: m.mod });
+        } catch {
+          canWrite = false;
+          displayUrl = URL.createObjectURL(blob);
+        }
+      } else {
+        displayUrl = URL.createObjectURL(blob);
+      }
+      if (!isCancelled()) onUpdate(m.name, displayUrl);
+    } catch {
+      if (!isCancelled()) onUpdate(m.name, null);
+    }
+  };
+
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length && !isCancelled()) {
+      const m = list[next++];
+      await process(m);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+
+export async function deleteMediaFile(folder: FolderEntry, name: string): Promise<void> {
+  await window.api.deleteMedia(folder.path, name);
+}
+
+export async function moveMediaFile(src: FolderEntry, dst: FolderEntry, name: string): Promise<void> {
+  await window.api.moveMedia(src.path, dst.path, name);
+}
+
+export async function clearThumbnails(folder: FolderEntry): Promise<void> {
+  await window.api.clearThumbs(folder.path).catch(() => {});
+}
