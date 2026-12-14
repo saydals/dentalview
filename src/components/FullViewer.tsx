@@ -264,19 +264,22 @@ const videoRef = useRef<HTMLVideoElement>(null);
       const nz = clamp(v.z * factor, 1, MAX_ZOOM);
       if (nz === v.z) return;
       if (nz <= 1.0001) {
+        zoomAnchorRef.current = null;
         setView({ z: 1, px: (size.w - nat.w * base) / 2, py: (size.h - nat.h * base) / 2 });
         return;
       }
       const r = nz / v.z;
       const zoomingIn = nz > v.z;
       if (zoomingIn) {
-        const tm = trackedMouseRef.current ?? mousePosRef.current ?? { x: mx, y: my };
-        const sOld = base * v.z;
+        if (!zoomAnchorRef.current) {
+          const tm = trackedMouseRef.current ?? mousePosRef.current ?? { x: mx, y: my };
+          const sOld = base * v.z;
+          zoomAnchorRef.current = { x: (tm.x - v.px) / sOld, y: (tm.y - v.py) / sOld };
+        }
+        const anchor = zoomAnchorRef.current!;
         const sNew = base * nz;
-        const ix = (tm.x - v.px) / sOld;
-        const iy = (tm.y - v.py) / sOld;
-        const pxNew = size.w / 2 - ix * sNew;
-        const pyNew = size.h / 2 - iy * sNew;
+        const pxNew = size.w / 2 - anchor.x * sNew;
+        const pyNew = size.h / 2 - anchor.y * sNew;
         setView(clampView({ z: nz, px: pxNew, py: pyNew }));
       } else {
         setView(clampView({ z: nz, px: mx - (mx - v.px) * r, py: my - (my - v.py) * r }));
@@ -300,7 +303,17 @@ const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (mousePosRef.current) trackedMouseRef.current = { ...mousePosRef.current };
+      if (!mousePosRef.current) return;
+      const prev = trackedMouseRef.current;
+      const next = { ...mousePosRef.current };
+      if (!prev || prev.x !== next.x || prev.y !== next.y) {
+        trackedMouseRef.current = next;
+        const v = viewRef.current;
+        const s = geo.current.base * v.z;
+        if (geo.current.nat) {
+          zoomAnchorRef.current = { x: (next.x - v.px) / s, y: (next.y - v.py) / s };
+        }
+      }
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -337,6 +350,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
   const rightDownRef = useRef(false);
   const mousePosRef = useRef<{ x: number; y: number } | null>(null);
   const trackedMouseRef = useRef<{ x: number; y: number } | null>(null);
+  const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<
     | null
     | { kind: 'pan'; sx: number; sy: number; px: number; py: number }
@@ -535,6 +549,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
     setStrokes([]);
     setDraft(null);
     draftRef.current = null;
+    zoomAnchorRef.current = null;
     setNat(null);
     setView({ z: 1, px: 0, py: 0 });
     setPlaying(false);
