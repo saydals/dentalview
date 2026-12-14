@@ -30,7 +30,7 @@
       "output": "release"
     },
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "electron/icon.png",
       "target": [
         {
           "target": "nsis",
