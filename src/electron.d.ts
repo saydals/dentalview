@@ -59,12 +59,14 @@ export interface GbzEntry {
 export interface DentalApi {
   openFolder(startPath?: string | null): Promise<OpenFolderResult | null>;
   listRoot(rootPath: string): Promise<OpenFolderResult | null>;
-  listMedia(dirPath: string): Promise<MediaFile[]>;
+  listMedia(dirPath: string, thumbSize?: number): Promise<MediaFile[]>;
   setFileOrder(dirPath: string, names: string[]): Promise<boolean>;
   checkThumbs(dirPath: string, thumbSize: number, list: MediaFile[]): Promise<{ ready: Record<string, string>; sameOpt: boolean }>;
   saveThumb(dirPath: string, name: string, base64: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string>;
   videoThumb(dirPath: string, name: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string>;
   ensurePlayable(filePath: string): Promise<string>;
+  onConvertProgress(cb: (data: { filePath: string; pct: number }) => void): () => void;
+  cancelConvert(): Promise<boolean>;
   optimizeFolder(dirPath: string): Promise<OptimizeResult>;
   cancelOptimize(): Promise<boolean>;
   onOptimizeProgress(cb: (data: OptimizeProgress) => void): () => void;

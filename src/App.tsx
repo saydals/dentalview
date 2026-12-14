@@ -375,7 +375,7 @@ export default function App() {
         setProgress({ done: cached.items.length, total: cached.items.length });
       }
       let list: MediaFile[] = [];
-      try { list = await window.api.listMedia(folder.path); } catch (e) { console.error(e); return; }
+      try { list = await window.api.listMedia(folder.path, thumbSize); } catch (e) { console.error(e); return; }
       if (cancelled) return;
       const prevByName = new Map((cached?.items ?? []).map((m) => [m.name, m]));
       const pending = list.map((m) => {

@@ -155,6 +155,11 @@ export async function loadThumbnails(
       }
       if (!isCancelled()) onUpdate(m.name, displayUrl);
     } catch {
+      // 읽기 전용 폴더 등에서 썸네일 생성이 불가능한 경우 빈 프리뷰 대신 실패 상태로 표시
+      if (!canWrite && m.kind === 'video' && !isBrowserVideo(m.name)) {
+        if (!isCancelled()) onUpdate(m.name, null);
+        return;
+      }
       // 썸네일 생성 실패(지원되지 않는 코덱 등) 시 원본을 그대로 표시해 빈 화면을 방지
       if (!isCancelled()) onUpdate(m.name, fileUrl(m.path));
     }

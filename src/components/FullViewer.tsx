@@ -140,23 +140,29 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
   const originalUrl = isGbz ? gbzUrl : 'media://file/' + encodeURIComponent(item.path);
   // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
   const [url, setUrl] = useState<string>(item.kind === 'video' && !isBrowserVideo(item.name) ? '' : originalUrl);
+  const [convertPct, setConvertPct] = useState<number | null>(null);
   useEffect(() => {
-    if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); return; }
+    if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); setConvertPct(null); return; }
     let cancelled = false;
     setUrl('');
+    setConvertPct(0);
     const srcPath = item.path;
+    const unsub = window.api.onConvertProgress?.((data) => {
+      if (cancelled || data.filePath !== srcPath) return;
+      setConvertPct(data.pct);
+    });
     window.api.ensurePlayable(srcPath)
       .then((u) => {
         if (cancelled) return;
         setUrl(u);
-        // 변환본 경로를 디코딩해 부모에 알림 (원본이 .mp4 로 교체됨)
+        setConvertPct(null);
         try {
           const newPath = decodeURIComponent(new URL(u).pathname.replace(/^\//, ''));
           if (newPath && newPath !== srcPath) onConverted?.(srcPath, newPath);
         } catch { /* 무시 */ }
       })
-      .catch(() => { if (!cancelled) setUrl(originalUrl); });
-    return () => { cancelled = true; };
+      .catch(() => { if (!cancelled) { setConvertPct(null); setUrl(originalUrl); } });
+    return () => { cancelled = true; unsub?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.path, originalUrl]);
 
@@ -556,6 +562,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
     setPlaying(false);
     setTime(0);
     setDuration(0);
+    setConvertPct(null);
   }, [item?.path]);
 
   return (
@@ -568,7 +575,17 @@ const videoRef = useRef<HTMLVideoElement>(null);
     style={{ width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
 )}
 {!url && item.kind === 'video' && (
-  <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/60 z-10 px-4 text-center">재생 가능한 형식으로 변환 중…</div>
+  <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/60 z-10 px-4 text-center">
+    <div>
+      <div>재생 가능한 형식으로 변환 중… {convertPct !== null ? `${convertPct}%` : ''}</div>
+      <button
+        onClick={() => window.api.cancelConvert?.()}
+        className="mt-3 px-3 py-1.5 rounded bg-slate-700 text-white text-xs hover:bg-slate-600"
+      >
+        취소
+      </button>
+    </div>
+  </div>
 )}
 {url && (isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
   <img

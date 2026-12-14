@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('api', {
   videoThumb: (dirPath, name, thumbSize, meta) =>
     ipcRenderer.invoke('fs:videoThumb', dirPath, name, thumbSize, meta),
   ensurePlayable: (filePath) => ipcRenderer.invoke('fs:ensurePlayable', filePath),
+  onConvertProgress: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('convert:progress', handler);
+    return () => ipcRenderer.removeListener('convert:progress', handler);
+  },
+  cancelConvert: () => ipcRenderer.invoke('convert:cancel'),
   optimizeFolder: (dirPath) => ipcRenderer.invoke('optimize:folder', dirPath),
   cancelOptimize: () => ipcRenderer.invoke('optimize:cancel'),
   onOptimizeProgress: (cb) => {

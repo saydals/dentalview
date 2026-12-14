@@ -166,7 +166,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
                     </div>
                   </div>
                   <span className="absolute top-1.5 right-1.5 text-[10px] font-bold bg-cyan-600 text-white rounded px-1.5 py-0.5">
-                    MP4
+                    {m.name.split('.').pop()?.toUpperCase() || 'VIDEO'}
                   </span>
                 </>
               )}
