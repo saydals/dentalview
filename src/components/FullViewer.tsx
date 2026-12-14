@@ -268,11 +268,42 @@ const videoRef = useRef<HTMLVideoElement>(null);
         return;
       }
       const r = nz / v.z;
-      setView(clampView({ z: nz, px: mx - (mx - v.px) * r, py: my - (my - v.py) * r }));
+      const zoomingIn = nz > v.z;
+      if (zoomingIn) {
+        const tm = trackedMouseRef.current ?? mousePosRef.current ?? { x: mx, y: my };
+        const sOld = base * v.z;
+        const sNew = base * nz;
+        const ix = (tm.x - v.px) / sOld;
+        const iy = (tm.y - v.py) / sOld;
+        const pxNew = size.w / 2 - ix * sNew;
+        const pyNew = size.h / 2 - iy * sNew;
+        setView(clampView({ z: nz, px: pxNew, py: pyNew }));
+      } else {
+        setView(clampView({ z: nz, px: mx - (mx - v.px) * r, py: my - (my - v.py) * r }));
+      }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, [clampView, setView]);
+
+  // 마우스 위치 추적 (1초 간격)
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const onMove = (e: MouseEvent) => {
+      const rect = el.getBoundingClientRect();
+      mousePosRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+    el.addEventListener('mousemove', onMove);
+    return () => el.removeEventListener('mousemove', onMove);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (mousePosRef.current) trackedMouseRef.current = { ...mousePosRef.current };
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const scale = base * view.z;
 
@@ -304,6 +335,8 @@ const videoRef = useRef<HTMLVideoElement>(null);
 
   // 포인터 상호작용
   const rightDownRef = useRef(false);
+  const mousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const trackedMouseRef = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<
     | null
     | { kind: 'pan'; sx: number; sy: number; px: number; py: number }
