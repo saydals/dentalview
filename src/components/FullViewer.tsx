@@ -515,6 +515,9 @@ const videoRef = useRef<HTMLVideoElement>(null);
       defaultPenTimer.current = window.setTimeout(() => {
         defaultPenTimer.current = null;
         onSetDefaultPen?.(t);
+        setTool(t);
+        if (t !== 'arrow') setLastColor(t as PenColor);
+        setCursor('crosshair');
       }, 1000);
     },
     onPointerUp: clearDefaultPenTimer,
