@@ -12,8 +12,12 @@ interface Props {
   onConverted?: (oldPath: string, newPath: string) => void;
   /** 기본팬으로 지정된 도구 (미설정 시 빨간펜) */
   defaultPen?: PenTool;
+  /** 기본 화살표 색상 */
+  defaultArrowColor?: PenColor;
   /** 기본펜 지정 변경 콜백 (전역 설정 저장용) */
   onSetDefaultPen?: (pen: PenTool) => void;
+  /** 기본 화살표 색상 변경 콜백 */
+  onSetDefaultArrowColor?: (color: PenColor) => void;
 }
 
 type Tool = 'red' | 'yellow' | 'blue' | 'arrow' | null;
@@ -96,7 +100,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
   }
 }
 
-export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', onSetDefaultPen }: Props) {
+export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', defaultArrowColor = 'red', onSetDefaultPen, onSetDefaultArrowColor }: Props) {
   const item = items[index];
   const isGbz = item.kind === 'gbz';
   const [gbzEntries, setGbzEntries] = useState<{ name: string; kind: 'image' | 'video' | 'gbz'; size: number; mod: number }[]>([]);
@@ -166,7 +170,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
   const [view, setViewState] = useState<View>({ z: 1, px: 0, py: 0 });
   // 열릴 때 기본팬으로 그리기 우선. 사용자가 다른 펜으로 바꾸면 이 이미지가 닫힐 때까지 유지된다.
   const [tool, setTool] = useState<Tool>(defaultPen);
-  const [lastColor, setLastColor] = useState<PenColor>(defaultPen === 'arrow' ? 'red' : defaultPen);
+  const [lastColor, setLastColor] = useState<PenColor>(defaultPen === 'arrow' ? defaultArrowColor : (defaultPen as PenColor));
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [draft, setDraft] = useState<Stroke | null>(null);
   const [cursor, setCursor] = useState('crosshair');
@@ -515,6 +519,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
       defaultPenTimer.current = window.setTimeout(() => {
         defaultPenTimer.current = null;
         onSetDefaultPen?.(t);
+        if (t === 'arrow') onSetDefaultArrowColor?.(lastColor);
         setTool(t);
         if (t !== 'arrow') setLastColor(t as PenColor);
         setCursor('crosshair');

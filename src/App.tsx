@@ -20,6 +20,7 @@ export default function App() {
   const [reloadToken, setReloadToken] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('auto');
   const [defaultPen, setDefaultPen] = useState<'red' | 'yellow' | 'blue' | 'arrow'>('red');
+  const [defaultArrowColor, setDefaultArrowColor] = useState<'red' | 'yellow' | 'blue'>('red');
   const [rootName, setRootName] = useState<string>('');
   const [rootPath, setRootPath] = useState<string>('');
   const [folders, setFolders] = useState<FolderEntry[]>([]);
@@ -131,6 +132,7 @@ export default function App() {
       if (typeof s.thumbSize === 'number') setThumbSize(s.thumbSize);
       if (s.viewMode) setViewMode(s.viewMode as ViewMode);
       if (s.defaultPen === 'red' || s.defaultPen === 'yellow' || s.defaultPen === 'blue' || s.defaultPen === 'arrow') setDefaultPen(s.defaultPen);
+      if (s.defaultArrowColor === 'red' || s.defaultArrowColor === 'yellow' || s.defaultArrowColor === 'blue') setDefaultArrowColor(s.defaultArrowColor);
       const lastRoot: string | undefined = s.lastRootPath;
       if (lastRoot) {
         try {
@@ -144,6 +146,7 @@ export default function App() {
   useEffect(() => { if (settingsLoaded.current) saveSetting('thumbSize', thumbSize); }, [thumbSize]);
   useEffect(() => { if (settingsLoaded.current) saveSetting('viewMode', viewMode); }, [viewMode]);
   useEffect(() => { if (settingsLoaded.current) saveSetting('defaultPen', defaultPen); }, [defaultPen]);
+  useEffect(() => { if (settingsLoaded.current) saveSetting('defaultArrowColor', defaultArrowColor); }, [defaultArrowColor]);
 
   useEffect(() => {
     const h = (e: MouseEvent) => {
@@ -547,7 +550,7 @@ export default function App() {
       )}
 
       {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} onSetDefaultPen={setDefaultPen} />
+        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} defaultArrowColor={defaultArrowColor} onSetDefaultPen={setDefaultPen} onSetDefaultArrowColor={setDefaultArrowColor} />
       )}
 
       {optimizeRunning && optimize && (
