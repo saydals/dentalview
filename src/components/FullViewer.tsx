@@ -125,9 +125,6 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
     setGbzIndex(next);
     setStrokes([]);
     setDraft(null);
-    setTool(defaultPen);
-    if (defaultPen !== 'arrow') setLastColor(defaultPen);
-    setCursor('crosshair');
     setView({ z: 1, px: 0, py: 0 });
     setNat(null);
     try {
@@ -500,8 +497,20 @@ const videoRef = useRef<HTMLVideoElement>(null);
     </ToolBtn>
   );
 
+  // 이미지/영상이 바뀔 때 그리기/뷰 상태 초기화 (팬 선택은 유지)
+  useEffect(() => {
+    setStrokes([]);
+    setDraft(null);
+    draftRef.current = null;
+    setNat(null);
+    setView({ z: 1, px: 0, py: 0 });
+    setPlaying(false);
+    setTime(0);
+    setDuration(0);
+  }, [item?.path]);
+
   return (
-    <div className="fixed inset-0 z-50 bg-black flex select-none">
+  <div className="fixed inset-0 z-50 bg-black flex select-none">
       {/* 뷰어 영역 */}
       <div ref={areaRef} className="relative flex-1 overflow-hidden bg-black">
 <div style={wrapperStyle}>

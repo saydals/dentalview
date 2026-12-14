@@ -547,7 +547,7 @@ export default function App() {
       )}
 
       {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer key={media[viewerIndex].name} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} onSetDefaultPen={setDefaultPen} />
+        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} onSetDefaultPen={setDefaultPen} />
       )}
 
       {optimizeRunning && optimize && (
