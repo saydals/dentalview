@@ -10,10 +10,15 @@ interface Props {
   onExit: () => void;
   /** 변환으로 원본이 .mp4 로 교체됐음을 부모에게 알림 (목록 갱신 + 썸네일 재생성용) */
   onConverted?: (oldPath: string, newPath: string) => void;
+  /** 기본팬으로 지정된 도구 (미설정 시 빨간펜) */
+  defaultPen?: PenTool;
+  /** 기본펜 지정 변경 콜백 (전역 설정 저장용) */
+  onSetDefaultPen?: (pen: PenTool) => void;
 }
 
 type Tool = 'red' | 'yellow' | 'blue' | 'arrow' | null;
 type PenColor = 'red' | 'yellow' | 'blue';
+type PenTool = 'red' | 'yellow' | 'blue' | 'arrow';
 
 const COLORS: Record<PenColor, string> = { red: '#ef4444', yellow: '#facc15', blue: '#3b82f6' };
 const MAX_ZOOM = 16;
@@ -91,9 +96,45 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
   }
 }
 
-export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted }: Props) {
+export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', onSetDefaultPen }: Props) {
   const item = items[index];
-  const originalUrl = 'media://file/' + encodeURIComponent(item.path);
+  const isGbz = item.kind === 'gbz';
+  const [gbzEntries, setGbzEntries] = useState<{ name: string; kind: 'image' | 'video' | 'gbz'; size: number; mod: number }[]>([]);
+  const [gbzIndex, setGbzIndex] = useState(0);
+  const [gbzUrl, setGbzUrl] = useState('');
+  useEffect(() => {
+    if (!isGbz) { setGbzEntries([]); setGbzIndex(0); setGbzUrl(''); return; }
+    let cancelled = false;
+    setGbzEntries([]);
+    setGbzIndex(0);
+    setGbzUrl('');
+    window.api.gbzList(item.path)
+      .then(async (entries) => {
+        if (cancelled || entries.length === 0) return;
+        setGbzEntries(entries);
+        const firstPath = await window.api.gbzExtractEntry(item.path, entries[0].name);
+        if (cancelled) return;
+        setGbzUrl('media://file/' + encodeURIComponent(firstPath));
+      })
+      .catch(() => { if (!cancelled) setGbzEntries([]); });
+    return () => { cancelled = true; };
+  }, [isGbz, item?.path]);
+
+  const gotoGbz = async (next: number) => {
+    if (!isGbz || next < 0 || next >= gbzEntries.length) return;
+    setGbzIndex(next);
+    setStrokes([]);
+    setDraft(null);
+    setTool(null);
+    setView({ z: 1, px: 0, py: 0 });
+    setNat(null);
+    try {
+      const p = await window.api.gbzExtractEntry(item.path, gbzEntries[next].name);
+      setGbzUrl('media://file/' + encodeURIComponent(p));
+    } catch { /* 무시 */ }
+  };
+
+  const originalUrl = isGbz ? gbzUrl : 'media://file/' + encodeURIComponent(item.path);
   // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
   const [url, setUrl] = useState<string>(item.kind === 'video' && !isBrowserVideo(item.name) ? '' : originalUrl);
   useEffect(() => {
@@ -114,7 +155,7 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
       .catch(() => { if (!cancelled) setUrl(originalUrl); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.path]);
+  }, [item.path, originalUrl]);
 
 const areaRef = useRef<HTMLDivElement>(null);
 const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -124,11 +165,14 @@ const videoRef = useRef<HTMLVideoElement>(null);
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setViewState] = useState<View>({ z: 1, px: 0, py: 0 });
-  const [tool, setTool] = useState<Tool>(null);
-  const [lastColor, setLastColor] = useState<PenColor>('red');
+  // 열릴 때 기본팬으로 그리기 우선. 사용자가 다른 펜으로 바꾸면 이 이미지가 닫힐 때까지 유지된다.
+  const [tool, setTool] = useState<Tool>(defaultPen);
+  const [lastColor, setLastColor] = useState<PenColor>(defaultPen === 'arrow' ? 'red' : defaultPen);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [draft, setDraft] = useState<Stroke | null>(null);
-  const [cursor, setCursor] = useState('default');
+  const [cursor, setCursor] = useState('crosshair');
+  // 툴 버튼 우측버튼 1초 유지로 기본펜을 지정하기 위한 타이머
+  const defaultPenTimer = useRef<number | null>(null);
 
   // video state
   const [playing, setPlaying] = useState(false);
@@ -282,8 +326,11 @@ const videoRef = useRef<HTMLVideoElement>(null);
       (window as any).__fvRightDown = true;
       e.preventDefault();
       e.stopPropagation();
-      // pan only for images
-      if (item.kind === 'image') {
+      if (item.kind === 'video') {
+        // 동영상 우클릭: 재생/일시정지 토글 (그리기와 이동은 하지 않는다)
+        togglePlay();
+      } else {
+        // 이미지는 우클릭 드래그로 이동만 유지한다
         const v = viewRef.current;
         drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, px: v.px, py: v.py };
         setCursor('grabbing');
@@ -301,11 +348,9 @@ const videoRef = useRef<HTMLVideoElement>(null);
     } else if (tool) {
       drag.current = { kind: 'pen' };
       updateDraft({ type: 'pen', color: COLORS[tool], w, pts: [p] });
-    } else if (item.kind === 'image') {
-      // left button with no tool: pan
-      const v = viewRef.current;
-      drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, px: v.px, py: v.py };
-      setCursor('grabbing');
+    } else {
+      // 펜이 선택되지 않은 경우 좌클릭은 아무 동작도 하지 않는다 (좌클릭 이동 제거)
+      return;
     }
     el.setPointerCapture(e.pointerId);
   };
@@ -423,8 +468,29 @@ const videoRef = useRef<HTMLVideoElement>(null);
         pointerEvents: 'none',
       };
 
+  // 툴 버튼 우측버튼 1초 유지 → 기본펜으로 지정 (주황색 마킹)
+  const clearDefaultPenTimer = () => {
+    if (defaultPenTimer.current) { window.clearTimeout(defaultPenTimer.current); defaultPenTimer.current = null; }
+  };
+  useEffect(() => clearDefaultPenTimer, []);
+  const defaultPenHandlers = (t: PenTool) => ({
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button !== 2) return;
+      e.preventDefault();
+      clearDefaultPenTimer();
+      defaultPenTimer.current = window.setTimeout(() => {
+        defaultPenTimer.current = null;
+        onSetDefaultPen?.(t);
+      }, 1000);
+    },
+    onPointerUp: clearDefaultPenTimer,
+    onPointerLeave: clearDefaultPenTimer,
+    onPointerCancel: clearDefaultPenTimer,
+  });
+
   const penBtn = (t: PenColor, label: string) => (
-    <ToolBtn key={t} active={tool === t} onClick={() => selectTool(t)} label={label}>
+    <ToolBtn key={t} active={tool === t} onClick={() => selectTool(t)} label={label} isDefault={defaultPen === t} {...defaultPenHandlers(t)}>
       <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke={COLORS[t]} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 20h9" />
         <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" fill={COLORS[t]} fillOpacity="0.25" />
@@ -444,7 +510,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
 {!url && item.kind === 'video' && (
   <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/60 z-10 px-4 text-center">재생 가능한 형식으로 변환 중…</div>
 )}
-{url && item.kind === 'image' && (
+{url && (isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
   <img
     ref={imgRef}
     src={url}
@@ -461,7 +527,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
     onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
   />
 )}
-{url && item.kind !== 'image' && (
+{url && !(isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
   <video
     ref={videoRef}
     src={url}
@@ -484,9 +550,19 @@ onLoadedMetadata={(e) => {
                 setPlaying(true);
                 setStrokes([]);
                 updateDraft(null);
+                // 재생 중에는 그릴 수 없으므로 도구 선택을 해제한다 (재생을 멈추면 기본팬으로 복귀)
                 setTool(null);
+                setCursor('default');
               }}
-    onPause={() => setPlaying(false)}
+            onPause={() => {
+                setPlaying(false);
+                // 일시정지하면 기본팬으로 그리는 상태로 복귀한다
+                if (!tool) {
+                  setTool(defaultPen);
+                  if (defaultPen !== 'arrow') setLastColor(defaultPen);
+                  setCursor('crosshair');
+                }
+              }}
     onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
   />
 )}
@@ -561,6 +637,31 @@ onLoadedMetadata={(e) => {
         )}
       </div>
 
+      {isGbz && gbzEntries.length > 0 && (
+        <div className="absolute right-[126px] top-1/2 -translate-y-1/2 z-20 flex gap-2">
+          <button
+            disabled={gbzIndex <= 0}
+            onClick={() => gotoGbz(gbzIndex - 1)}
+            className="w-14 h-12 rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            title="GBZ 이전"
+          >
+            <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+          <button
+            disabled={gbzIndex >= gbzEntries.length - 1}
+            onClick={() => gotoGbz(gbzIndex + 1)}
+            className="w-14 h-12 rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            title="GBZ 다음"
+          >
+            <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 18l6-6-6-6" />
+            </svg>
+          </button>
+        </div>
+      )}
+
       {/* 오른쪽 툴바 */}
       <div className="w-[114px] shrink-0 bg-slate-900 border-l border-slate-700 flex flex-col items-center py-[18px] gap-3 text-[16px]">
         <button
@@ -577,7 +678,7 @@ onLoadedMetadata={(e) => {
         {penBtn('red', '빨간펜')}
         {penBtn('yellow', '노란펜')}
         {penBtn('blue', '파란펜')}
-        <ToolBtn active={tool === 'arrow'} onClick={() => selectTool('arrow')} label="화살표">
+        <ToolBtn active={tool === 'arrow'} onClick={() => selectTool('arrow')} label="화살표" isDefault={defaultPen === 'arrow'} {...defaultPenHandlers('arrow')}>
           <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke={COLORS[lastColor]} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 19L18 6" />
             <path d="M9 6h9v9" />
@@ -592,24 +693,16 @@ onLoadedMetadata={(e) => {
         </ToolBtn>
         <div className="w-10 h-px bg-slate-700 my-1" />
 
-        <div className="flex flex-col items-center gap-2">
-          <button
-            disabled={index === 0}
-            onClick={() => onIndex(index - 1)}
-            className="w-[84px] py-2 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-[21px] leading-none"
-            title="이전 (←)"
-          >
-            ◀
-          </button>
-          <button
-            disabled={index >= items.length - 1}
-            onClick={() => onIndex(index + 1)}
-            className="w-[84px] py-2 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-30 text-[21px] leading-none"
-            title="다음 (→)"
-          >
-            ▶
-          </button>
-        </div>
+        <ToolBtn active={false} onClick={() => onIndex(index - 1)} label="이전" disabled={index === 0}>
+          <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+        </ToolBtn>
+        <ToolBtn active={false} onClick={() => onIndex(index + 1)} label="다음" disabled={index >= items.length - 1}>
+          <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 18l6-6-6-6" />
+          </svg>
+        </ToolBtn>
       </div>
     </div>
   );
@@ -621,24 +714,35 @@ function ToolBtn({
   label,
   children,
   disabled,
+  isDefault,
+  ...rest
 }: {
   active: boolean;
   onClick: () => void;
   label: string;
   children: React.ReactNode;
   disabled?: boolean;
+  /** 기본펜 지정 버튼: 우측 하단에 주황색 마킹 표시 */
+  isDefault?: boolean;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  onPointerDown?: (e: React.PointerEvent) => void;
+  onPointerUp?: (e: React.PointerEvent) => void;
+  onPointerLeave?: (e: React.PointerEvent) => void;
+  onPointerCancel?: (e: React.PointerEvent) => void;
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
       title={label}
-      className={`w-[84px] py-3 rounded-[10px] flex flex-col items-center gap-1 transition-colors disabled:opacity-40 ${
+      {...rest}
+      className={`relative w-[84px] py-3 rounded-[10px] flex flex-col items-center gap-1 transition-colors disabled:opacity-40 ${
         active ? 'bg-cyan-600 text-white ring-2 ring-cyan-300' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
       }`}
     >
       {children}
       <span className="text-[17px] leading-none">{label}</span>
+      {isDefault && <span className="absolute bottom-1 right-1 w-3 h-3 rounded-full bg-orange-500" />}
     </button>
   );
 }

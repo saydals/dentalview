@@ -10,6 +10,18 @@ interface Props {
   onExit: () => void;
   onResetThumbs?: () => void;
   rootName?: string;
+  /** 화면 캡쳐 시작 (View 오른쪽). 저장 폴더가 없으면 비활성화 */
+  onCapture?: () => void;
+  captureDisabled?: boolean;
+  /** 현재 폴더 동영상 일괄 최적화 */
+  onOptimizeVideos?: () => void;
+  optimizeDisabled?: boolean;
+  /** GBZ: 선택 상태에 따라 병합 실행 또는 병합/풀기 메뉴 */
+  onGbz?: () => void;
+  gbzDisabled?: boolean;
+  gbzActive?: boolean;
+  gbzMergeCount?: number;
+  onGbzMenuAction?: (action: 'merge' | 'extract') => void;
 }
 
 const PRESETS = [
@@ -73,8 +85,8 @@ function Menu({
 
 const iconCls = 'w-4 h-4';
 
-export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, onOpen, onExit, onResetThumbs, rootName }: Props) {
-  const [menu, setMenu] = useState<'thumb' | 'view' | null>(null);
+export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, onOpen, onExit, onResetThumbs, rootName, onCapture, captureDisabled, onOptimizeVideos, optimizeDisabled, onGbz, gbzDisabled, gbzActive, gbzMergeCount, onGbzMenuAction }: Props) {
+  const [menu, setMenu] = useState<'thumb' | 'view' | 'gbz' | null>(null);
   const [draft, setDraft] = useState(thumbSize);
   const [isFullscreen, setIsFullscreen] = useState(true);
   useEffect(() => setDraft(thumbSize), [thumbSize]);
@@ -177,6 +189,18 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
             썸네일 초기화 (모두 삭제 후 재생성)
           </button>
         )}
+        {onOptimizeVideos && (
+          <button
+            onClick={() => {
+              setMenu(null);
+              onOptimizeVideos();
+            }}
+            disabled={optimizeDisabled}
+            className="mt-2 w-full py-1.5 rounded text-xs font-medium bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            동영상 최적화 (원본은 삭제됩니다)
+          </button>
+        )}
       </Menu>
 
       <Menu
@@ -216,6 +240,54 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
           ))}
         </div>
       </Menu>
+
+      <button
+        onClick={onCapture}
+        disabled={captureDisabled || !onCapture}
+        className="flex items-center gap-2 px-4 h-10 rounded-md text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        title="화면 캡쳐 (영역을 드래그해 JPG로 저장)"
+      >
+        <svg className={iconCls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+          <circle cx="12" cy="13" r="4" />
+        </svg>
+        Capture
+      </button>
+
+      <div className="relative">
+        <button
+          onClick={() => {
+            if (gbzActive) { onGbz?.(); return; }
+            setMenu(menu === 'gbz' ? null : 'gbz');
+          }}
+          disabled={gbzDisabled}
+          className="flex items-center gap-2 px-4 h-10 rounded-md text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          title="GBZ 병합/풀기"
+        >
+          <svg className={iconCls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M21 8l-9-5-9 5v8l9 5 9-5z" />
+            <path d="M3 8l9 5 9-5M12 13v8" />
+          </svg>
+          GBZ{(gbzMergeCount ?? 0) > 0 ? ` (${gbzMergeCount})` : ''}
+          {!gbzActive && <svg width="10" height="10" viewBox="0 0 10 10" className="opacity-70"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>}
+        </button>
+        {menu === 'gbz' && !gbzActive && (
+          <div className="absolute left-0 top-12 z-40 min-w-48 rounded-lg border border-slate-600 bg-slate-800 p-1.5 shadow-2xl">
+            <button
+              onClick={() => { setMenu(null); onGbzMenuAction?.('merge'); }}
+              className="w-full text-left rounded px-3 py-2 text-sm text-slate-200 hover:bg-slate-700"
+            >
+              병합
+            </button>
+            <button
+              onClick={() => { setMenu(null); onGbzMenuAction?.('extract'); }}
+              className="w-full text-left rounded px-3 py-2 text-sm text-slate-200 hover:bg-slate-700"
+            >
+              풀기
+            </button>
+          </div>
+        )}
+      </div>
 
       <button
         onClick={onExit}

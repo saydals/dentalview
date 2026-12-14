@@ -2,7 +2,7 @@
 import type { FolderEntry, MediaFile } from '../electron';
 
 export type { FolderEntry, MediaFile };
-export type Kind = 'image' | 'video';
+export type Kind = 'image' | 'video' | 'gbz';
 export const THUMB_DIR = '.dv_thumbs';
 
 const BROWSER_VID_EXTS = ['.mp4', '.mov'];
@@ -12,6 +12,7 @@ export function classify(name: string): Kind | null {
   const l = name.toLowerCase();
   if (l.endsWith('.jpg') || l.endsWith('.jpeg')) return 'image';
   if (['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'].some((e) => l.endsWith(e))) return 'video';
+  if (l.endsWith('.gbz')) return 'gbz';
   return null;
 }
 
@@ -105,6 +106,7 @@ export async function loadThumbnails(
   thumbSize: number,
   onUpdate: (name: string, url: string | null) => void,
   isCancelled: () => boolean,
+  onBatchReady?: (readyMap: Record<string, string>) => void,
 ): Promise<void> {
   const dirPath = folder.path;
   let ready: Record<string, string> = {};
@@ -115,14 +117,21 @@ export async function loadThumbnails(
   } catch {
     canWrite = false;
   }
+  // 캐시 히트분은 파일마다 갱신하지 않고 한 번에 반영한다
+  if (onBatchReady && Object.keys(ready).length > 0 && !isCancelled()) onBatchReady(ready);
 
   const process = async (m: MediaFile) => {
     if (isCancelled()) return;
     if (ready[m.name]) {
-      onUpdate(m.name, ready[m.name]);
+      if (!onBatchReady) onUpdate(m.name, ready[m.name]);
       return;
     }
     try {
+      if (m.kind === 'gbz') {
+        const thumbUrl = await window.api.gbzThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
+        if (!isCancelled()) onUpdate(m.name, thumbUrl);
+        return;
+      }
       // Chromium 이 못 읽는 포맷(avi/wmv/flv/mkv 등)은 메인 프로세스의 ffmpeg 로 썸네일 추출
       if (m.kind === 'video' && !isBrowserVideo(m.name)) {
         const thumbUrl = await window.api.videoThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
@@ -163,6 +172,11 @@ export async function loadThumbnails(
 
 export async function deleteMediaFile(folder: FolderEntry, name: string): Promise<void> {
   await window.api.deleteMedia(folder.path, name);
+}
+
+/** 드래그 정렬 결과를 폴더의 .dv_order.json 에 저장 */
+export async function saveFileOrder(folderPath: string, names: string[]): Promise<void> {
+  await window.api.setFileOrder(folderPath, names);
 }
 
 export async function moveMediaFile(src: FolderEntry, dst: FolderEntry, name: string): Promise<void> {

@@ -8,15 +8,18 @@ import {
   deleteMediaFile,
   loadThumbnails,
   moveMediaFile,
+  saveFileOrder,
   type FolderEntry,
   type MediaFile,
 } from './lib/media';
+import type { OptimizeProgress } from './electron';
 import { loadAllSettings, saveSetting, type ViewMode } from './lib/storage';
 
 export default function App() {
   const [thumbSize, setThumbSize] = useState<number>(170);
   const [reloadToken, setReloadToken] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('auto');
+  const [defaultPen, setDefaultPen] = useState<'red' | 'yellow' | 'blue' | 'arrow'>('red');
   const [rootName, setRootName] = useState<string>('');
   const [rootPath, setRootPath] = useState<string>('');
   const [folders, setFolders] = useState<FolderEntry[]>([]);
@@ -26,21 +29,99 @@ export default function App() {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [exited, setExited] = useState(false);
   const [notice, setNotice] = useState('');
+  const [startFolderId, setStartFolderId] = useState<string | null>(null);
+  const [captureFolderId, setCaptureFolderId] = useState<string | null>(null);
+  const [captureNotice, setCaptureNotice] = useState('');
+  const [optimize, setOptimize] = useState<OptimizeProgress | null>(null);
+  const [optimizeRunning, setOptimizeRunning] = useState(false);
+  const [optimizeResult, setOptimizeResult] = useState<{ total: number; done: number; failedFiles: string[]; cancelled: boolean } | null>(null);
+  const [gbzMode, setGbzMode] = useState<'merge' | 'extract' | null>(null);
+  const [gbzSelection, setGbzSelection] = useState<string[]>([]);
+  const [gbzConfirm, setGbzConfirm] = useState(false);
+  const [gbzBusy, setGbzBusy] = useState(false);
+  const [gbzNotice, setGbzNotice] = useState('');
   const settingsLoaded = useRef(false);
+  // 폴더별 세션 캐시: 목록과 썸네일 URL을 메모리에 보관해 다시 들어오면 즉시 표시한다
+  const folderCacheRef = useRef<Map<string, { thumbSize: number; items: MediaFile[] }>>(new Map());
 
   const applyRoot = useCallback(
     (rootPathValue: string, name: string, list: FolderEntry[], settings?: Record<string, any>) => {
       setRootPath(rootPathValue);
       setRootName(name);
-      setFolders(list);
+      // 저장된 폴더 순서 적용 (이름순 기본 정렬 위에 저장 순서를 우선)
+      const order: string[] | undefined = settings?.['folderOrder:' + rootPathValue];
+      let ordered = list;
+      if (Array.isArray(order) && order.length > 0) {
+        const rank = new Map(order.map((id, i) => [id, i]));
+        ordered = [...list].sort((a, b) => {
+          const ra = rank.get(a.id);
+          const rb = rank.get(b.id);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return 0; // 목록은 이미 이름순 정렬되어 있어 그 순서를 유지
+        });
+      }
+      setFolders(ordered);
+      const startId: string | null = settings?.['startFolder:' + rootPathValue] ?? null;
+      const captureId: string | null = settings?.['captureFolder:' + rootPathValue] ?? null;
+      setStartFolderId(startId && ordered.some((f) => f.id === startId) ? startId : null);
+      setCaptureFolderId(captureId && ordered.some((f) => f.id === captureId) ? captureId : null);
+      // 시작 폴더가 있으면 우선 선택, 없으면 기존 '마지막으로 본 폴더' 복원
       const remembered = settings?.['lastFolder:' + rootPathValue];
-      const pick = list.find((f) => f.id === remembered) ?? list[0] ?? null;
+      const pick =
+        ordered.find((f) => f.id === startId) ??
+        ordered.find((f) => f.id === remembered) ??
+        ordered[0] ??
+        null;
       setSelectedId(pick ? pick.id : null);
       setMedia([]);
       setViewerIndex(null);
     },
     [],
   );
+
+  const reorderFolder = useCallback(
+    (draggedId: string, targetId: string) => {
+      setFolders((prev) => {
+        const from = prev.findIndex((f) => f.id === draggedId);
+        if (from < 0) return prev;
+        const without = prev.filter((f) => f.id !== draggedId);
+        const at = without.findIndex((f) => f.id === targetId);
+        if (at < 0) return prev;
+        const next = [...without];
+        next.splice(at, 0, prev[from]); // 대상 폴더 바로 앞에 끼워넣기
+        if (rootPath) saveSetting('folderOrder:' + rootPath, next.map((f) => f.id));
+        return next;
+      });
+    },
+    [rootPath],
+  );
+
+  const handleSetStartFolder = useCallback(
+    (id: string | null) => {
+      setStartFolderId(id);
+      if (rootPath) saveSetting('startFolder:' + rootPath, id);
+    },
+    [rootPath],
+  );
+  const handleSetCaptureFolder = useCallback(
+    (id: string | null) => {
+      setCaptureFolderId(id);
+      if (rootPath) saveSetting('captureFolder:' + rootPath, id);
+    },
+    [rootPath],
+  );
+
+  // 캡쳐 저장 완료 알림 (메인 → 렌더러): 저장 폴더 미리보기 갱신 + 안내
+  useEffect(() => {
+    const off = window.api?.onCaptureSaved?.((res) => {
+      setCaptureNotice(`캡쳐 저장: ${res.filePath}`);
+      window.setTimeout(() => setCaptureNotice(''), 4000);
+      if (res.dir === folders.find((f) => f.id === selectedId)?.path) setReloadToken((x) => x + 1);
+    });
+    return () => { off?.(); };
+  }, [folders, selectedId]);
 
   // 시작: 설정 로드 + 마지막 폴더 복원
   useEffect(() => {
@@ -49,6 +130,7 @@ export default function App() {
       settingsLoaded.current = true;
       if (typeof s.thumbSize === 'number') setThumbSize(s.thumbSize);
       if (s.viewMode) setViewMode(s.viewMode as ViewMode);
+      if (s.defaultPen === 'red' || s.defaultPen === 'yellow' || s.defaultPen === 'blue' || s.defaultPen === 'arrow') setDefaultPen(s.defaultPen);
       const lastRoot: string | undefined = s.lastRootPath;
       if (lastRoot) {
         try {
@@ -61,6 +143,7 @@ export default function App() {
 
   useEffect(() => { if (settingsLoaded.current) saveSetting('thumbSize', thumbSize); }, [thumbSize]);
   useEffect(() => { if (settingsLoaded.current) saveSetting('viewMode', viewMode); }, [viewMode]);
+  useEffect(() => { if (settingsLoaded.current) saveSetting('defaultPen', defaultPen); }, [defaultPen]);
 
   useEffect(() => {
     const h = (e: MouseEvent) => {
@@ -96,10 +179,119 @@ export default function App() {
 
   const reopenLast = async () => { if (rootPath) await loadRootFromPath(rootPath); };
 
+  // ===== GBZ =====
+  const exitGbzMode = useCallback(() => {
+    setGbzMode(null);
+    setGbzSelection([]);
+    setGbzConfirm(false);
+    setGbzNotice('');
+  }, []);
+
+  const startGbzMerge = useCallback(() => {
+    setGbzMode('merge');
+    setGbzSelection([]);
+    setGbzNotice('병합할 파일을 차례대로 선택 하시고 GBZ를 누르세요');
+  }, []);
+
+  const startGbzExtract = useCallback(() => {
+    setGbzMode('extract');
+    setGbzNotice('풀 GBZ 파일을 선택하세요');
+  }, []);
+
+  const handleGbzHeader = useCallback(() => {
+    // 병합 후보가 2개 이상이면 GBZ 버튼이 선택 완료 신호가 되어 보존/삭제 확인창을 연다
+    if (gbzMode === 'merge' && gbzSelection.length >= 2) {
+      setGbzConfirm(true);
+      return;
+    }
+    if (gbzMode) exitGbzMode();
+  }, [gbzMode, gbzSelection, exitGbzMode]);
+
+  const handleGbzMergeClick = useCallback((index: number) => {
+    const item = media[index];
+    if (!item) return;
+    if (item.kind !== 'image') {
+      setGbzNotice(item.kind === 'gbz' ? 'GBZ는 병합할 수 없습니다' : '사진만 선택할 수 있습니다');
+      return;
+    }
+    setGbzSelection((prev) => (prev.includes(item.name) ? prev.filter((n) => n !== item.name) : [...prev, item.name]));
+  }, [media]);
+
+  const handleGbzMergeDoubleClick = useCallback((index: number) => {
+    exitGbzMode();
+    setViewerIndex(index);
+  }, [exitGbzMode]);
+
+  const handleGbzExtractClick = useCallback(async (index: number) => {
+    const item = media[index];
+    const folder = folders.find((f) => f.id === selectedId);
+    if (!item || !folder || gbzBusy) return;
+    if (item.kind !== 'gbz') {
+      setGbzNotice('GBZ 파일을 선택하세요');
+      return;
+    }
+    setGbzBusy(true);
+    try {
+      await window.api.gbzExtract(folder.path, item.name);
+      setGbzNotice('압축이 풀렸습니다');
+      setReloadToken((x) => x + 1);
+      exitGbzMode();
+    } catch (e) {
+      console.error(e);
+      setGbzNotice('풀기에 실패했습니다');
+    } finally {
+      setGbzBusy(false);
+    }
+  }, [media, folders, selectedId, gbzBusy, exitGbzMode]);
+
+  const handleGbzConfirm = useCallback(async (keepOriginals: boolean) => {
+    const folder = folders.find((f) => f.id === selectedId);
+    if (!folder || gbzBusy) return;
+    setGbzBusy(true);
+    try {
+      await window.api.gbzMerge(folder.path, gbzSelection, keepOriginals);
+      setReloadToken((x) => x + 1);
+      exitGbzMode();
+    } catch (e) {
+      console.error(e);
+      setGbzNotice('병합에 실패했습니다');
+      setGbzConfirm(false);
+    } finally {
+      setGbzBusy(false);
+    }
+  }, [folders, selectedId, gbzSelection, gbzBusy, exitGbzMode]);
+
   const handleResetThumbs = useCallback(async () => {
     await Promise.all(folders.map((f) => clearThumbnails(f)));
     setReloadToken((x) => x + 1);
   }, [folders]);
+
+  // 현재 폴더 동영상 일괄 최적화 (재생 불가 파일만 변환해 .mp4 로 교체, 원본 삭제)
+  const handleOptimizeVideos = useCallback(() => {
+    const folder = folders.find((f) => f.id === selectedId);
+    if (!folder || optimizeRunning) return;
+    setOptimizeRunning(true);
+    setOptimize({ phase: 'converting', current: 0, total: 0, name: '', pct: 0, done: 0, skipped: 0 });
+    window.api
+      .optimizeFolder(folder.path)
+      .then((res) => {
+        if (res.total > 0) setReloadToken((x) => x + 1);
+        // 실패가 하나라도 있으면 결과 모달을 유지한다 (전체 성공/취소는 자동 닫기)
+        if ((res.failedFiles?.length ?? 0) > 0) {
+          setOptimizeResult({ total: res.total, done: res.done, failedFiles: res.failedFiles, cancelled: res.cancelled });
+        }
+      })
+      .catch((e) => console.error(e))
+      .finally(() => {
+        setOptimizeRunning(false);
+        setOptimize(null);
+      });
+  }, [folders, selectedId, optimizeRunning]);
+
+  useEffect(() => {
+    const off = window.api?.onOptimizeProgress?.((data) => setOptimize(data));
+    return () => { off?.(); };
+  }, []);
 
   const handleDeleteMedia = useCallback(
     async (index: number) => {
@@ -127,6 +319,25 @@ export default function App() {
     [media, folders, selectedId],
   );
 
+  // 같은 폴더 내 파일 드래그 정렬: 대상 파일 앞에 끼워넣고 .dv_order.json 에 저장
+  const handleReorderMedia = useCallback(
+    (draggedIndex: number, targetIndex: number) => {
+      const folder = folders.find((f) => f.id === selectedId);
+      if (!folder) return;
+      setMedia((prev) => {
+        if (draggedIndex < 0 || draggedIndex >= prev.length || targetIndex < 0 || targetIndex >= prev.length) return prev;
+        const without = prev.filter((_, i) => i !== draggedIndex);
+        const at = without.findIndex((m) => m.name === prev[targetIndex].name);
+        if (at < 0) return prev;
+        const next = [...without];
+        next.splice(at, 0, prev[draggedIndex]);
+        saveFileOrder(folder.path, next.map((m) => m.name)).catch(() => {});
+        return next;
+      });
+    },
+    [folders, selectedId],
+  );
+
   const selectFolder = (id: string) => {
     setSelectedId(id);
     if (rootPath) saveSetting('lastFolder:' + rootPath, id);
@@ -141,29 +352,65 @@ export default function App() {
     }
     let cancelled = false;
     const objectUrls: string[] = [];
+    const cacheKey = folder.path + '|' + thumbSize;
+    const applyUpdates = (updates: Record<string, string | null>) => {
+      setMedia((prev) => {
+        const next = prev.map((m) =>
+          m.name in updates
+            ? { ...m, thumbUrl: updates[m.name] ?? undefined, state: updates[m.name] ? ('ready' as const) : ('error' as const) }
+            : m,
+        );
+        folderCacheRef.current.set(cacheKey, { thumbSize, items: next });
+        return next;
+      });
+    };
     (async () => {
+      // 세션 캐시가 있으면 먼저 즉시 표시하고, 실제 목록으로 백그라운드 갱신한다
+      const cached = folderCacheRef.current.get(cacheKey);
+      if (cached && cached.items.length > 0) {
+        setMedia(cached.items);
+        setProgress({ done: cached.items.length, total: cached.items.length });
+      }
       let list: MediaFile[] = [];
       try { list = await window.api.listMedia(folder.path); } catch (e) { console.error(e); return; }
       if (cancelled) return;
-      const pending = list.map((m) => ({ ...m, state: 'pending' as const }));
+      const prevByName = new Map((cached?.items ?? []).map((m) => [m.name, m]));
+      const pending = list.map((m) => {
+        const prev = prevByName.get(m.name);
+        if (prev && prev.path === m.path && prev.size === m.size && prev.mod === m.mod && prev.thumbUrl) {
+          return { ...m, thumbUrl: prev.thumbUrl, state: 'ready' as const };
+        }
+        return { ...m, thumbUrl: undefined, state: 'pending' as const };
+      });
       setMedia(pending);
       setProgress({ done: 0, total: pending.length });
       let done = 0;
+      const stillPending = pending.filter((m) => m.state !== 'ready');
       await loadThumbnails(
         folder,
-        pending,
+        stillPending,
         thumbSize,
         (name, url) => {
           if (cancelled) return;
           if (url && url.startsWith('blob:')) objectUrls.push(url);
           done++;
-          setProgress({ done, total: pending.length });
-          setMedia((prev) =>
-            prev.map((m) => (m.name === name ? { ...m, thumbUrl: url ?? undefined, state: url ? ('ready' as const) : ('error' as const) } : m)),
-          );
+          setProgress({ done, total: stillPending.length });
+          applyUpdates({ [name]: url });
         },
         () => cancelled,
+        (readyMap) => {
+          if (cancelled) return;
+          done += Object.keys(readyMap).length;
+          setProgress({ done, total: stillPending.length });
+          applyUpdates(readyMap);
+        },
       );
+      if (!cancelled) {
+        setMedia((prev) => {
+          folderCacheRef.current.set(cacheKey, { thumbSize, items: prev });
+          return prev;
+        });
+      }
     })();
     return () => {
       cancelled = true;
@@ -225,6 +472,21 @@ export default function App() {
         onExit={handleExit}
         onResetThumbs={handleResetThumbs}
         rootName={rootName}
+        onCapture={() => {
+          const dir =
+            folders.find((f) => f.id === captureFolderId)?.path ??
+            folders.find((f) => f.id === selectedId)?.path ??
+            null;
+          if (dir) window.api.startCapture(dir).catch(() => {});
+        }}
+        captureDisabled={!captureFolderId && !selectedId}
+        onOptimizeVideos={handleOptimizeVideos}
+        optimizeDisabled={!selectedId || optimizeRunning}
+        onGbz={handleGbzHeader}
+        gbzDisabled={!selectedId || gbzBusy}
+        gbzActive={gbzMode !== null}
+        gbzMergeCount={gbzMode === 'merge' ? gbzSelection.length : 0}
+        onGbzMenuAction={(action) => (action === 'merge' ? startGbzMerge() : startGbzExtract())}
       />
 
       {folders.length === 0 ? (
@@ -252,18 +514,29 @@ export default function App() {
         </main>
       ) : (
         <div className="flex-1 flex min-h-0">
-          <FolderPane folders={folders} selectedId={selectedId} onSelect={selectFolder} onDropFile={handleMoveMedia} />
+          <FolderPane
+            folders={folders}
+            selectedId={selectedId}
+            onSelect={selectFolder}
+            onDropFile={handleMoveMedia}
+            onReorderFolder={reorderFolder}
+            startFolderId={startFolderId}
+            captureFolderId={captureFolderId}
+            onSetStartFolder={handleSetStartFolder}
+            onSetCaptureFolder={handleSetCaptureFolder}
+          />
           <main className="flex-1 min-w-0 flex flex-col">
             <div className="flex-1 overflow-auto">
               {media.length === 0 && selected ? (
                 <div className="h-full flex items-center justify-center text-slate-500 text-sm">이 폴더에는 JPG / MP4 파일이 없습니다.</div>
               ) : (
-                <ThumbGrid media={media} size={thumbSize} onOpen={setViewerIndex} onDelete={handleDeleteMedia} />
+                <ThumbGrid media={media} size={thumbSize} onOpen={setViewerIndex} onDelete={handleDeleteMedia} onReorder={handleReorderMedia} gbzMergeSelection={gbzMode === 'merge' ? gbzSelection : null} onGbzMergeClick={gbzMode === 'merge' ? handleGbzMergeClick : undefined} onGbzMergeDoubleClick={gbzMode === 'merge' ? handleGbzMergeDoubleClick : undefined} onGbzExtractClick={gbzMode === 'extract' ? handleGbzExtractClick : undefined} gbzNotice={gbzNotice} />
               )}
             </div>
             <footer className="h-8 shrink-0 flex items-center gap-4 px-4 text-xs text-slate-400 bg-slate-900 border-t border-slate-800">
               <span>{selected?.name}</span>
               <span>{media.length} files</span>
+              {captureNotice && <span className="text-cyan-300 truncate max-w-md">{captureNotice}</span>}
               {progress.total > 0 && progress.done < progress.total && (
                 <span className="text-cyan-300">썸네일 처리 중… {progress.done}/{progress.total}</span>
               )}
@@ -274,7 +547,83 @@ export default function App() {
       )}
 
       {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer key={media[viewerIndex].name} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} />
+        <FullViewer key={media[viewerIndex].name} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} onSetDefaultPen={setDefaultPen} />
+      )}
+
+      {optimizeRunning && optimize && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="w-96 rounded-xl bg-slate-800 border border-slate-600 p-5 shadow-2xl">
+            <p className="text-white font-medium mb-1">동영상 최적화 중…</p>
+            <p className="text-slate-400 text-sm mb-3 truncate">
+              {optimize.total > 0
+                ? `${optimize.current ?? 0} / ${optimize.total} · ${optimize.name ?? ''}`
+                : '변환 대상을 찾는 중…'}
+            </p>
+            <div className="h-2.5 rounded-full bg-slate-700 overflow-hidden mb-2">
+              <div
+                className="h-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${optimize.phase === 'converting' && optimize.total ? ((optimize.current ?? 1) - 1 + (optimize.pct ?? 0) / 100) / optimize.total * 100 : 0}%` }}
+              />
+            </div>
+            <p className="text-slate-400 text-xs mb-4">
+              {optimize.total > 0
+                ? `전체 ${optimize.total}개 중 완료 ${optimize.done ?? 0}개${(optimize.skipped ?? 0) > 0 ? ` · 건너뜀 ${optimize.skipped}개` : ''} · 현재 파일 ${optimize.pct ?? 0}%`
+                : '재생할 수 없는 동영상을 확인하고 있습니다.'}
+            </p>
+            <div className="flex justify-end">
+              <button
+                onClick={() => window.api.cancelOptimize().catch(() => {})}
+                className="px-4 py-1.5 rounded bg-slate-700 text-slate-200 text-sm hover:bg-slate-600"
+              >
+                취소
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {gbzConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="w-96 rounded-xl bg-slate-800 border border-slate-600 p-5 shadow-2xl">
+            <p className="text-white font-medium mb-1">원본을 보존할까요?</p>
+            <p className="text-slate-400 text-sm mb-4">선택한 {gbzSelection.length}개 사진을 GBZ로 병합합니다.</p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setGbzConfirm(false)} disabled={gbzBusy} className="px-4 py-1.5 rounded bg-slate-700 text-slate-200 text-sm hover:bg-slate-600 disabled:opacity-50">취소</button>
+              <button onClick={() => handleGbzConfirm(false)} disabled={gbzBusy} className="px-4 py-1.5 rounded bg-red-600 text-white text-sm hover:bg-red-500 disabled:opacity-50">삭제</button>
+              <button onClick={() => handleGbzConfirm(true)} disabled={gbzBusy} className="px-4 py-1.5 rounded bg-sky-600 text-white text-sm hover:bg-sky-500 disabled:opacity-50">보존</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {optimizeResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="w-[28rem] max-w-[90vw] rounded-xl bg-slate-800 border border-slate-600 p-5 shadow-2xl">
+            <p className="text-white font-medium mb-1">동영상 최적화 결과</p>
+            <p className="text-slate-400 text-sm mb-3">
+              전체 {optimizeResult.total}개 중 {optimizeResult.done}개 변환 성공
+              {optimizeResult.cancelled ? ' · 도중 취소됨' : ''}
+            </p>
+            <p className="text-red-400 text-sm font-medium mb-2">
+              변환 실패 ({optimizeResult.failedFiles.length}개) — 원본 파일은 그대로 유지되었습니다
+            </p>
+            <ul className="max-h-64 overflow-y-auto rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 mb-4">
+              {optimizeResult.failedFiles.map((name) => (
+                <li key={name} className="text-slate-300 text-sm py-1 border-b border-slate-800 last:border-b-0 truncate" title={name}>
+                  {name}
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end">
+              <button
+                onClick={() => setOptimizeResult(null)}
+                className="px-4 py-1.5 rounded bg-sky-600 text-white text-sm hover:bg-sky-500"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

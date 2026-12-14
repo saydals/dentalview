@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>캡쳐 영역 선택</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: transparent;
+    font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  /* 드래그 중 선택 영역(점선 박스) + 선택 밖 옅은 회색 */
+  #shade { position: fixed; inset: 0; background: rgba(120,120,120,.35); display: none; pointer-events: none; }
+  #box {
+    position: fixed; display: none; pointer-events: none;
+    border: 2px dashed #fff; outline: 1px solid rgba(0,0,0,.6);
+    box-shadow: 0 0 0 9999px rgba(120,120,120,.35);
+  }
+  /* 마우스 놓은 뒤 확인 툴팁 (둥근 모서리 박스, 디렉토리 폰트 크기) */
+  #tip {
+    position: fixed; display: none; z-index: 10; gap: 8px; align-items: center;
+    background: rgba(30,41,59,.97); color: #e2e8f0;
+    border: 1px solid #475569; border-radius: 12px; padding: 10px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.5);
+  }
+  #tip button {
+    font: inherit; font-size: 20px; line-height: 1; cursor: pointer;
+    border: 0; border-radius: 8px; padding: 10px 18px; color: #e2e8f0; background: #334155;
+  }
+  #tip button:hover { background: #475569; }
+  #tip button.confirm { background: #0891b2; color: #fff; }
+  #tip button.confirm:hover { background: #06b6d4; }
+  #tip button:disabled { opacity: .5; cursor: default; }
+  #hint {
+    position: fixed; left: 50%; top: 24px; transform: translateX(-50%);
+    background: rgba(30,41,59,.85); color: #e2e8f0; font-size: 20px;
+    border-radius: 10px; padding: 10px 18px; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="hint">캡쳐할 영역을 드래그하세요</div>
+  <div id="shade"></div>
+  <div id="box"></div>
+  <div id="tip">
+    <button id="btnConfirm" class="confirm">확인</button>
+    <button id="btnAgain">다시</button>
+    <button id="btnCancel">취소</button>
+  </div>
+<script>
+(function () {
+  var shade = document.getElementById('shade');
+  var box = document.getElementById('box');
+  var tip = document.getElementById('tip');
+  var hint = document.getElementById('hint');
+  var btnConfirm = document.getElementById('btnConfirm');
+  var btnAgain = document.getElementById('btnAgain');
+  var btnCancel = document.getElementById('btnCancel');
+
+  var start = null;   // 드래그 시작점
+  var rect = null;    // 확정된 선택 영역 (CSS 픽셀, 화면 기준)
+  var busy = false;
+
+  function norm(a, b) {
+    var x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+    return { x: x, y: y, width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) };
+  }
+  function showBox(r) {
+    box.style.display = 'block';
+    box.style.left = r.x + 'px'; box.style.top = r.y + 'px';
+    box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+  }
+  function hideTip() { tip.style.display = 'none'; }
+  function resetSelection() {
+    start = null; rect = null;
+    box.style.display = 'none'; shade.style.display = 'none';
+    hideTip(); hint.style.display = 'block';
+  }
+  function placeTip(endPoint) {
+    // 툴팁은 드래그 시작점이 아니라 마우스를 놓은 지점(영역 지정이 끝난 지점)에 표시한다
+    tip.style.display = 'flex';
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var x = endPoint.x, y = endPoint.y + 12;
+    if (x + tw > vw - 8) x = endPoint.x - tw;            // 오른쪽 끝이면 왼쪽으로 붙이기
+    if (y + th > vh - 8) y = endPoint.y - th - 12;       // 아래쪽에 공간이 없으면 위쪽에 표시
+    tip.style.left = Math.max(8, x) + 'px';
+    tip.style.top = Math.max(8, y) + 'px';
+  }
+
+  document.addEventListener('mousedown', function (e) {
+    if (busy || rect) return;                    // 확정 후에는 드래그로 새 선택 불가
+    if (tip.contains(e.target)) return;          // 툴팁 버튼 클릭은 아래에서 처리
+    start = { x: e.clientX, y: e.clientY };
+    shade.style.display = 'block';
+    hint.style.display = 'none';
+  });
+  document.addEventListener('mousemove', function (e) {
+    if (!start || rect) return;
+    showBox(norm(start, { x: e.clientX, y: e.clientY }));
+  });
+  document.addEventListener('mouseup', function (e) {
+    if (!start || rect || busy) return;
+    var r = norm(start, { x: e.clientX, y: e.clientY });
+    start = null;
+    if (r.width < 4 || r.height < 4) { resetSelection(); return; }  // 너무 작은 영역은 무시
+    rect = r;
+    shade.style.display = 'none';
+    showBox(rect);
+    placeTip({ x: e.clientX, y: e.clientY });   // 마우스를 놓은 지점
+  });
+
+  btnConfirm.addEventListener('click', async function () {
+    if (!rect || busy) return;
+    busy = true; btnConfirm.disabled = true; btnAgain.disabled = true; btnCancel.disabled = true;
+    btnConfirm.textContent = '저장 중…';
+    try {
+      var res = await window.api.confirmCapture(rect);
+      if (!res || !res.ok) {           // 실패 시 다시 선택할 수 있게 복구
+        busy = false;
+        btnConfirm.disabled = false; btnAgain.disabled = false; btnCancel.disabled = false;
+        btnConfirm.textContent = '확인';
+      }
+    } catch (e) { /* 메인에서 복원 처리 */ }
+  });
+  btnAgain.addEventListener('click', function () { if (!busy) resetSelection(); });
+  btnCancel.addEventListener('click', async function () {
+    if (busy) return;
+    busy = true;
+    try { await window.api.cancelCapture(); } catch (e) { /* 무시 */ }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !busy) window.api.cancelCapture().catch(function () {});
+  });
+})();
+</script>
+</body>
+</html>

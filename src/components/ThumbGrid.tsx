@@ -6,11 +6,24 @@ interface Props {
   size: number;
   onOpen: (index: number) => void;
   onDelete?: (index: number) => Promise<void> | void;
+  /** 같은 폴더 내 드래그 정렬: draggedIndex 를 targetIndex 앞에 끼워넣기 */
+  onReorder?: (draggedIndex: number, targetIndex: number) => void;
+  /** GBZ 병합 모드: 선택 순서대로 번호가 부여된 파일명 목록 */
+  gbzMergeSelection?: string[] | null;
+  /** GBZ 병합 모드에서 썸네일 클릭/더블클릭 처리 */
+  onGbzMergeClick?: (index: number) => void;
+  onGbzMergeDoubleClick?: (index: number) => void;
+  /** GBZ 풀기 모드에서 GBZ 클릭 처리 */
+  onGbzExtractClick?: (index: number) => void;
+  /** GBZ 모드 안내 메시지 */
+  gbzNotice?: string;
 }
 
-export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
+export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gbzMergeSelection, onGbzMergeClick, onGbzMergeDoubleClick, onGbzExtractClick, gbzNotice }: Props) {
   const [confirmIndex, setConfirmIndex] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const pressedRef = useRef<number | null>(null);
 
@@ -52,20 +65,56 @@ export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
     }
   };
 
+  const gbzMergeMode = gbzMergeSelection !== null && gbzMergeSelection !== undefined;
+  const gbzExtractMode = !!onGbzExtractClick;
+
   return (
     <>
+      {gbzNotice && (
+        <div className="px-4 pt-3">
+          <div className="rounded-lg bg-orange-600/20 border border-orange-500/60 text-orange-200 px-4 py-2.5 text-sm">
+            {gbzNotice}
+          </div>
+        </div>
+      )}
       <div
         className="p-4 grid gap-4 content-start"
         style={{ gridTemplateColumns: `repeat(auto-fill, ${size}px)` }}
       >
-        {media.map((m, i) => (
+        {media.map((m, i) => {
+          const seq = gbzMergeMode ? gbzMergeSelection!.indexOf(m.name) : -1;
+          return (
           <button
             key={m.name}
-            draggable
-            onDoubleClick={() => onOpen(i)}
+            draggable={!gbzMergeMode && !gbzExtractMode}
+            onClick={() => {
+              if (gbzMergeMode) { onGbzMergeClick?.(i); return; }
+              if (gbzExtractMode) { onGbzExtractClick?.(i); return; }
+            }}
+            onDoubleClick={() => {
+              if (gbzMergeMode) { onGbzMergeDoubleClick?.(i); return; }
+              if (gbzExtractMode) return;
+              onOpen(i);
+            }}
             onDragStart={(e) => {
+              // text/plain(숫자 인덱스): 좌측 폴더 목록에 놓으면 이동, 같은 그리드에 놓으면 정렬
               e.dataTransfer.setData('text/plain', String(i));
               e.dataTransfer.effectAllowed = 'move';
+              setDraggingIndex(i);
+            }}
+            onDragEnd={() => { setDraggingIndex(null); setDragOverIndex(null); }}
+            onDragOver={(e) => {
+              if (draggingIndex === null || draggingIndex === i) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setDragOverIndex(i);
+            }}
+            onDragLeave={() => setDragOverIndex((cur) => (cur === i ? null : cur))}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOverIndex(null);
+              const idx = Number(e.dataTransfer.getData('text/plain'));
+              if (!Number.isNaN(idx) && idx !== i) onReorder?.(idx, i);
             }}
             onContextMenu={(e) => e.preventDefault()}
             onPointerDown={(e) => {
@@ -78,7 +127,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
             onPointerLeave={cancelPress}
             onPointerCancel={cancelPress}
             title={m.name}
-            className="group text-left focus:outline-none"
+            className={`group text-left focus:outline-none ${dragOverIndex === i ? 'ring-2 ring-cyan-400 rounded-md' : ''} ${draggingIndex === i ? 'opacity-50' : ''} ${seq >= 0 ? 'ring-2 ring-orange-500 rounded-md' : ''}`}
             style={{ width: size }}
           >
             <div
@@ -91,6 +140,21 @@ export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
                 <span className="text-xs text-slate-500">미리보기 실패</span>
               ) : (
                 <div className="w-6 h-6 rounded-full border-2 border-slate-600 border-t-cyan-400 animate-spin" />
+              )}
+              {seq >= 0 && (
+                <span className="absolute top-1.5 left-1.5 z-10 min-w-6 h-6 px-1 rounded-full bg-orange-500 text-white text-xs font-bold flex items-center justify-center">
+                  {seq + 1}
+                </span>
+              )}
+              {m.kind === 'gbz' && (
+                <span
+                  className="absolute bottom-1.5 right-1.5 w-7 h-6 rounded bg-orange-500 text-white flex items-center justify-center shadow"
+                  title="GBZ"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 pointer-events-none" fill="currentColor">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                  </svg>
+                </span>
               )}
               {m.kind === 'video' && (
                 <>
@@ -108,7 +172,8 @@ export default function ThumbGrid({ media, size, onOpen, onDelete }: Props) {
               )}
             </div>
           </button>
-        ))}
+          );
+        })}
       </div>
 
       {confirmIndex !== null && (
