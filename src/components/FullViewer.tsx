@@ -260,7 +260,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
       const v = viewRef.current;
-      const coeff = e.deltaY < 0 ? 0.0015 * 0.5 : 0.0015;
+      const coeff = e.deltaY < 0 ? 0.0015 * 0.5 * 1.2 : 0.0015;
       const factor = Math.exp(-e.deltaY * coeff);
       const nz = clamp(v.z * factor, 1, MAX_ZOOM);
       if (nz === v.z) return;
