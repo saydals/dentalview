@@ -817,6 +817,7 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 900, minHeight: 600,
     title: 'Dental Viewer', autoHideMenuBar: true,
+    icon: path.join(__dirname, 'icon.png'),
     // 실행 시 항상 전체화면으로 시작 (우상단 버튼으로 창모드 전환 가능)
     fullscreen: true,
     webPreferences: {
