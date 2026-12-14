@@ -289,7 +289,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [clampView, setView]);
+  }, [clampView, setView, index, items.length, item.kind, onIndex]);
 
   // 마우스 위치 추적 (1초 간격)
   useEffect(() => {
