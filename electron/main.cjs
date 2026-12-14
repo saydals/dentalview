@@ -670,28 +670,36 @@ async function deleteMediaIn(dirPath, name) {
 async function moveMedia(srcDir, dstDir, name) {
   if (srcDir === dstDir) return;
   await fs.mkdir(dstDir, { recursive: true });
-  await fs.copyFile(path.join(srcDir, name), path.join(dstDir, name));
+  // 대상 폴더에 같은 이름이 있으면 (1), (2)... 를 붙여 새 이름으로 저장
+  const ext = path.extname(name);
+  const stem = path.basename(name, ext);
+  let destName = name;
+  let i = 1;
+  while (true) {
+    try { await fs.access(path.join(dstDir, destName)); } catch { break; }
+    destName = `${stem} (${i})${ext}`;
+    i += 1;
+  }
+  await fs.copyFile(path.join(srcDir, name), path.join(dstDir, destName));
   await fs.rm(path.join(srcDir, name), { force: true });
   await fs.rm(path.join(srcDir, THUMB_DIR, name + '.jpg'), { force: true });
   for (const sizeKey of loadThumbSizes()) {
     const srcThumb = path.join(thumbCacheDir(srcDir, sizeKey), name + '.jpg');
-    const dstThumb = path.join(thumbCacheDir(dstDir, sizeKey), name + '.jpg');
+    const dstThumb = path.join(thumbCacheDir(dstDir, sizeKey), destName + '.jpg');
     const sIdx = await readThumbIndex(srcDir, sizeKey);
     const meta = sIdx && sIdx.items[name] ? sIdx.items[name] : null;
-    // 썸네일 JPG 파일도 대상 폴더로 함께 복사한다 (인덱스만 옮기면 다음에 다시 만든다)
     try {
       await fs.mkdir(path.dirname(dstThumb), { recursive: true });
       await fs.copyFile(srcThumb, dstThumb);
     } catch { /* 썸네일 없음 */ }
     await fs.rm(srcThumb, { force: true }).catch(() => {});
     await updateThumbIndex(srcDir, sizeKey, (idx) => { delete idx.items[name]; });
-    if (meta) await updateThumbIndex(dstDir, sizeKey, (idx) => { idx.items[name] = meta; });
+    if (meta) await updateThumbIndex(dstDir, sizeKey, (idx) => { idx.items[destName] = meta; });
   }
-  // 정렬 순서: 원본 폴더에서는 제거, 대상 폴더에서는 맨 뒤에 추가
   const sOrd = await readFileOrder(srcDir);
   if (sOrd) await writeFileOrder(srcDir, sOrd.filter((n) => n !== name));
   const dOrd = await readFileOrder(dstDir);
-  if (dOrd) await writeFileOrder(dstDir, [...dOrd.filter((n) => n !== name), name]);
+  if (dOrd) await writeFileOrder(dstDir, [...dOrd.filter((n) => n !== destName), destName]);
 }
 
 // ===== 화면 캡쳐 =====
