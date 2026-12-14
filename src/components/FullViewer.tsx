@@ -276,13 +276,20 @@ const videoRef = useRef<HTMLVideoElement>(null);
       const zoomingIn = nz > v.z;
       if (zoomingIn) {
         const tm = trackedMouseRef.current ?? mousePosRef.current ?? { x: mx, y: my };
-        const sOld = base * v.z;
-        const sNew = base * nz;
-        const ix = (tm.x - v.px) / sOld;
-        const iy = (tm.y - v.py) / sOld;
-        const pxNew = size.w / 2 - ix * sNew;
-        const pyNew = size.h / 2 - iy * sNew;
-        setView(clampView({ z: nz, px: pxNew, py: pyNew }));
+        const cx = size.w / 2;
+        const cy = size.h / 2;
+        const nearCenter = Math.abs(tm.x - cx) <= size.w * 0.15 && Math.abs(tm.y - cy) <= size.h * 0.15;
+        if (nearCenter) {
+          setView(clampView({ z: nz, px: mx - (mx - v.px) * r, py: my - (my - v.py) * r }));
+        } else {
+          const sOld = base * v.z;
+          const sNew = base * nz;
+          const ix = (tm.x - v.px) / sOld;
+          const iy = (tm.y - v.py) / sOld;
+          const pxNew = size.w / 2 - ix * sNew;
+          const pyNew = size.h / 2 - iy * sNew;
+          setView(clampView({ z: nz, px: pxNew, py: pyNew }));
+        }
       } else {
         setView(clampView({ z: nz, px: mx - (mx - v.px) * r, py: my - (my - v.py) * r }));
       }
