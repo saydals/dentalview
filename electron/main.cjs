@@ -700,14 +700,18 @@ let captureCounter = null; // 최근 발급 번호 (날짜 무관 누적)
 
 function nextCaptureName() {
   const all = readSettings();
-  if (typeof captureCounter !== 'number') {
-    captureCounter = typeof all.captureCounter === 'number' ? all.captureCounter : 0;
-  }
-  captureCounter += 1;
-  const seq = String(captureCounter).padStart(3, '0');
   const now = new Date();
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  if (all.captureDate !== ymd) {
+    captureCounter = 0;
+  } else if (captureCounter === null) {
+    captureCounter = typeof all.captureCounter === 'number' ? all.captureCounter : 0;
+  }
+  if (typeof captureCounter !== 'number') captureCounter = 0;
+  captureCounter += 1;
+  const seq = String(captureCounter).padStart(3, '0');
   all.captureCounter = captureCounter;
+  all.captureDate = ymd;
   writeSettings(all);
   return `${ymd}-${seq}.jpg`;
 }
