@@ -125,7 +125,9 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
     setGbzIndex(next);
     setStrokes([]);
     setDraft(null);
-    setTool(null);
+    setTool(defaultPen);
+    if (defaultPen !== 'arrow') setLastColor(defaultPen);
+    setCursor('crosshair');
     setView({ z: 1, px: 0, py: 0 });
     setNat(null);
     try {
