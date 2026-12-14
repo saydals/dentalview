@@ -28,7 +28,6 @@ export default function App() {
   const [media, setMedia] = useState<MediaFile[]>([]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
-  const [exited, setExited] = useState(false);
   const [notice, setNotice] = useState('');
   const [startFolderId, setStartFolderId] = useState<string | null>(null);
   const [captureFolderId, setCaptureFolderId] = useState<string | null>(null);
@@ -423,7 +422,6 @@ export default function App() {
 
   const handleExit = () => {
     window.api.quit();
-    setTimeout(() => setExited(true), 150);
   };
 
   const closeViewer = useCallback(() => setViewerIndex(null), []);
@@ -450,18 +448,6 @@ export default function App() {
     },
     [thumbSize],
   );
-
-  if (exited) {
-    return (
-      <div className="h-screen flex flex-col items-center justify-center gap-4 bg-slate-950 text-slate-300">
-        <h1 className="text-2xl font-bold text-white">Dental Viewer</h1>
-        <p>프로그램이 종료되었습니다.</p>
-        <button onClick={() => setExited(false)} className="px-5 py-2 rounded-md bg-cyan-600 text-white hover:bg-cyan-500">
-          다시 시작
-        </button>
-      </div>
-    );
-  }
 
   const selected = folders.find((f) => f.id === selectedId);
   return (
