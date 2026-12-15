@@ -18,6 +18,10 @@ export interface MediaFile {
   thumbPath: string;
   thumbUrl?: string;
   state: 'pending' | 'ready' | 'error';
+  /** 동영상 전용: 재생 시간(초). 판정 실패 시 undefined */
+  duration?: number;
+  /** 동영상 전용: 5분 초과라 재생 불가 */
+  unsupportedLong?: boolean;
 }
 
 export interface OpenFolderResult {
@@ -82,12 +86,14 @@ export interface DentalApi {
   setSetting(key: string, value: any): Promise<boolean>;
   quit(): Promise<void>;
   startCapture(dir: string): Promise<{ ok: boolean; error?: string }>;
+  startViewerCapture(dir: string, rect: CaptureRect): Promise<{ ok: boolean; error?: string }>;
   getCaptureScreenshot(): Promise<string>;
   confirmCapture(rect: CaptureRect): Promise<{ ok: boolean; filePath?: string; fileName?: string; error?: string }>;
   cancelCapture(): Promise<boolean>;
   onCaptureSaved(cb: (result: CaptureResult) => void): () => void;
   getWindowState(): Promise<{ fullscreen: boolean }>;
   toggleFullscreen(): Promise<{ fullscreen: boolean }>;
+  minimizeWindow(): Promise<boolean>;
   onWindowStateChanged(cb: (state: { fullscreen: boolean }) => void): () => void;
 }
 

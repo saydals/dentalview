@@ -226,6 +226,15 @@ async function listMediaIn(dirPath, thumbSize) {
     const ts = thumbSize ?? Array.from(loadThumbSizes())[0] ?? 170;
     out.push({ name: e.name, kind, path: abs, size: st.size, mod: Math.floor(st.mtimeMs), thumbPath: path.join(dirPath, THUMB_DIR, thumbSizeDirName(ts), e.name + '.jpg') });
   }
+  // 동영상은 길이를 측정해 5분 초과면 재생 불가로 표시한다 (병렬 측정, 실패 시 차단 안 함)
+  await Promise.all(out.map(async (m) => {
+    if (m.kind !== 'video') return;
+    const duration = await probeDuration(m.path).catch(() => undefined);
+    if (typeof duration === 'number') {
+      m.duration = duration;
+      if (isTooLong(duration)) m.unsupportedLong = true;
+    }
+  }));
   out.sort((a, b) => byName(a.name, b.name));
   const saved = await readFileOrder(dirPath);
   const ordered = applyFileOrder(out, saved);
@@ -345,6 +354,8 @@ const runFfmpeg = (args, opts = {}) =>
 // 동영상 썸네일을 ffmpeg 로 추출해 .dv_thumbs 에 저장하고 media:// URL 반환
 async function videoThumb(dirPath, name, thumbSize, meta) {
   const src = path.join(dirPath, name);
+  // 방어: 5분 초과 동영상은 썸네일도 추출하지 않는다
+  if (isTooLong(await probeDuration(src).catch(() => undefined))) throw new Error(TOO_LONG_MSG);
   const td = thumbCacheDir(dirPath, thumbSize);
   await fs.mkdir(td, { recursive: true });
   const out = path.join(td, name + '.jpg');
@@ -367,6 +378,38 @@ function toVideoThumbArgs(src, out, thumbSize) {
   return ['-y', '-ss', '1', '-i', src, '-frames:v', '1', '-update', '1',
     '-vf', `scale=${box}:${box}:force_original_aspect_ratio=decrease`, '-q:v', '3', out];
 }
+
+// ---- 방어: 영화 등 너무 긴 동영상은 재생/썸네일/변환 대상에서 제외 ----
+// 5분(300초)을 초과하면 unsupportedLong 으로 표시한다. 측정 실패 시 undefined(차단 안 함).
+const MAX_VIDEO_SEC = 300;
+const TOO_LONG_MSG = '5분이 넘는 동영상은 지원하지 않습니다.';
+
+// 동영상 재생 시간(초) 측정 — Duration 파싱만으로 디코딩 없이 빠르게 판정한다 (실패 시 undefined)
+function probeDuration(filePath) {
+  return new Promise((resolve) => {
+    const bin = ffmpegPath();
+    if (!bin) { resolve(undefined); return; }
+    const proc = spawn(bin, ['-hide_banner', '-i', filePath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(err);
+      if (!m) { resolve(undefined); return; }
+      const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+      resolve(Number.isFinite(sec) && sec >= 0 ? sec : undefined);
+    };
+    proc.stderr.on('data', (d) => { err += d; if (/Duration:/.test(err)) finish(); });
+    proc.on('close', finish);
+    proc.on('error', finish);
+    // 헤더 읽기 지연 시 무한 대기 방지
+    setTimeout(() => { try { proc.kill(); } catch { /* 무시 */ } finish(); }, 8000);
+  });
+}
+
+const isTooLong = (duration) => typeof duration === 'number' && duration > MAX_VIDEO_SEC;
+
 
 // ---- 재생 가능 변환 (같은 이름 .mp4 로 교체, 성공 시 원본 삭제) ----
 // ffmpeg 로 스트림 정보만 읽어 코덱을 판별한다 (ffprobe 대체)
@@ -469,6 +512,8 @@ let optimizeCancelRequested = false;
 
 // 재생용 URL 보장: 브라우저 재생 가능 포맷이면 그대로, 아니면 변환해 같은 폴더의 .mp4 로 교체하고 그 URL 반환
 async function ensurePlayable(filePath, onProgress) {
+  // 방어: 5분 초과 동영상은 변환하지 않고 거부한다
+  if (isTooLong(await probeDuration(filePath).catch(() => undefined))) throw new Error(TOO_LONG_MSG);
   const ext = path.extname(filePath).toLowerCase();
   if (BROWSER_VID_EXTS.includes(ext)) return mediaUrl(filePath);
   if (inFlight.has(filePath)) return inFlight.get(filePath);
@@ -492,6 +537,8 @@ async function optimizeFolder(win, dirPath) {
   const videos = items.filter((m) => m.kind === 'video');
   const targets = [];
   for (const v of videos) {
+    // 방어: 5분 초과 동영상은 일괄 변환 대상에서도 제외한다
+    if (v.unsupportedLong || isTooLong(v.duration)) continue;
     if (!(await probePlayable(v.path))) targets.push(v);
   }
   if (targets.length === 0) return { ok: true, total: 0, done: 0, skipped: 0, cancelled: false, failedFiles: [] };
@@ -715,7 +762,7 @@ async function moveMedia(srcDir, dstDir, name) {
 }
 
 // ===== 화면 캡쳐 =====
-let captureState = { overlay: null, image: null, dir: null, mainWin: null, bounds: null };
+let captureState = { overlay: null, image: null, dir: null, mainWin: null, bounds: null, viewerOffset: null };
 let captureCounter = null; // 최근 발급 번호 (날짜 무관 누적)
 
 function nextCaptureName() {
@@ -757,6 +804,7 @@ function cancelCapture() {
   captureState.image = null;
   captureState.dir = null;
   captureState.bounds = null;
+  captureState.viewerOffset = null;
   restoreMainWindow();
 }
 
@@ -806,6 +854,48 @@ async function startCapture(dir) {
   }
 }
 
+// 뷰어 캡쳐: 메인 창을 숨기지 않고 현재 창을 그대로 캡쳐해 뷰어 영역 안에서만 드래그
+// rect는 뷰어 영역(areaRef)의 CSS 픽셀 좌표(뷰포트 기준). 저장 방식은 헤더 캡쳐와 동일.
+async function startViewerCapture(dir, rect) {
+  try {
+    if (!dir) return { ok: false, error: '저장할 폴더가 없습니다.' };
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return { ok: false, error: '캡쳐 영역이 없습니다.' };
+    await fs.mkdir(dir, { recursive: true });
+    const mainWin = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    if (!mainWin || mainWin.isDestroyed() || !mainWin.webContents) return { ok: false, error: '메인 창을 찾을 수 없습니다.' };
+    captureState.mainWin = mainWin;
+    const image = await mainWin.webContents.capturePage();
+    if (!image || image.isEmpty()) return { ok: false, error: '화면 캡쳐에 실패했습니다.' };
+    captureState.image = image;
+    captureState.dir = dir;
+    const contentBounds = mainWin.getContentBounds();
+    // capturePage()는 창 전체 콘텐츠 기준 이미지이므로 bounds도 전체 콘텐츠 크기로 잡아야
+    // confirmCapture의 sx/sy(실픽셀/DIP 스케일)가 맞는다 (뷰어 영역 크기로 잡으면 크롭이 어긋남)
+    captureState.bounds = { width: contentBounds.width, height: contentBounds.height };
+    captureState.viewerOffset = { x: rect.x, y: rect.y };
+    closeOverlay();
+    const overlay = new BrowserWindow({
+      x: Math.round(contentBounds.x + rect.x), y: Math.round(contentBounds.y + rect.y),
+      width: Math.round(rect.width), height: Math.round(rect.height),
+      frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
+      resizable: false, movable: false, hasShadow: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    overlay.setAlwaysOnTop(true, 'screen-saver');
+    overlay.loadFile(path.join(__dirname, 'capture-overlay.html'));
+    captureState.overlay = overlay;
+    overlay.on('closed', () => { if (captureState.overlay === overlay) captureState.overlay = null; });
+    return { ok: true };
+  } catch (e) {
+    console.error('viewer capture start failed', e);
+    cancelCapture();
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
 async function confirmCapture(rect) {
   try {
     if (!captureState.image || !captureState.dir || !rect) return { ok: false, error: '캡쳐 상태가 아닙니다.' };
@@ -814,7 +904,12 @@ async function confirmCapture(rect) {
     const b = captureState.bounds;
     const sx = b && b.width ? size.width / b.width : 1;
     const sy = b && b.height ? size.height / b.height : 1;
-    const cropped = img.crop({ x: Math.min(size.width - 1, Math.max(0, Math.round(rect.x * sx))), y: Math.min(size.height - 1, Math.max(0, Math.round(rect.y * sy))), width: Math.max(1, Math.round(rect.width * sx)), height: Math.max(1, Math.round(rect.height * sy)) });
+    const off = captureState.viewerOffset || { x: 0, y: 0 };
+    const cx = Math.min(size.width - 1, Math.max(0, Math.round((rect.x + off.x) * sx)));
+    const cy = Math.min(size.height - 1, Math.max(0, Math.round((rect.y + off.y) * sy)));
+    const cw = Math.min(size.width - cx, Math.max(1, Math.round(rect.width * sx)));
+    const ch = Math.min(size.height - cy, Math.max(1, Math.round(rect.height * sy)));
+    const cropped = img.crop({ x: cx, y: cy, width: cw, height: ch });
     const fileName = nextCaptureName();
     const filePath = path.join(captureState.dir, fileName);
     await fs.mkdir(captureState.dir, { recursive: true });
@@ -828,6 +923,7 @@ async function confirmCapture(rect) {
     captureState.image = null;
     captureState.dir = null;
     captureState.bounds = null;
+    captureState.viewerOffset = null;
     restoreMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send('capture:saved', { filePath, fileName, dir });
     return { ok: true, filePath, fileName };
@@ -910,6 +1006,9 @@ app.whenReady().then(() => {
     return true;
   });
   ipcMain.handle('settings:get', async () => readSettings());
+  // 헤더 Exit 버튼: 프로그램 종료 (preload의 quit() 대응)
+  ipcMain.handle('app:quit', () => { app.quit(); });
+
   ipcMain.handle('settings:set', async (_e, key, value) => {
     saveQueue = saveQueue.then(async () => {
       const s = readSettings();
@@ -930,6 +1029,7 @@ app.whenReady().then(() => {
   });
   // 화면 캡쳐
   ipcMain.handle('capture:start', (_e, dir) => startCapture(dir));
+  ipcMain.handle('capture:startViewer', (_e, dir, rect) => startViewerCapture(dir, rect));
   ipcMain.handle('capture:getScreenshot', () => captureState.image ? captureState.image.toDataURL() : '');
   ipcMain.handle('capture:confirm', (_e, rect) => confirmCapture(rect));
   ipcMain.handle('capture:cancel', () => { cancelCapture(); return true; });
@@ -949,6 +1049,12 @@ app.whenReady().then(() => {
     const state = { fullscreen: win.isFullScreen() };
     sendWindowState(win);
     return state;
+  });
+  // 창 최소화 (헤더 최소화 버튼용)
+  ipcMain.handle('window:minimize', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win && !win.isDestroyed()) win.minimize();
+    return true;
   });
 
   createWindow();

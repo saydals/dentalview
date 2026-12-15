@@ -114,6 +114,18 @@ export default function App() {
   );
 
   // 캡쳐 저장 완료 알림 (메인 → 렌더러): 저장 폴더 미리보기 갱신 + 안내
+  // 뷰어 툴바 캡쳐: 헤더 캡쳐와 같은 저장 폴더 우선순위, 뷰어 영역 안에서만 드래그
+  const handleViewerCapture = useCallback(
+    (rect: { x: number; y: number; width: number; height: number }) => {
+      const dir =
+        folders.find((f) => f.id === captureFolderId)?.path ??
+        folders.find((f) => f.id === selectedId)?.path ??
+        null;
+      if (dir) window.api.startViewerCapture(dir, rect).catch(() => {});
+    },
+    [captureFolderId, folders, selectedId],
+  );
+
   useEffect(() => {
     const off = window.api?.onCaptureSaved?.((res) => {
       setCaptureNotice(`캡쳐 저장: ${res.filePath}`);
@@ -536,7 +548,7 @@ export default function App() {
       )}
 
       {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} defaultArrowColor={defaultArrowColor} onSetDefaultPen={setDefaultPen} onSetDefaultArrowColor={setDefaultArrowColor} />
+        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} defaultArrowColor={defaultArrowColor} onSetDefaultPen={setDefaultPen} onSetDefaultArrowColor={setDefaultArrowColor} onViewerCapture={handleViewerCapture} />
       )}
 
       {optimizeRunning && optimize && (

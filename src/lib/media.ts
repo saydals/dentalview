@@ -122,6 +122,11 @@ export async function loadThumbnails(
 
   const process = async (m: MediaFile) => {
     if (isCancelled()) return;
+    // 방어: 5분 초과 동영상은 썸네일을 만들지 않는다 (기존 캐시 URL도 무시)
+    if (m.kind === 'video' && m.unsupportedLong) {
+      if (!isCancelled()) onUpdate(m.name, null);
+      return;
+    }
     if (ready[m.name]) {
       if (!onBatchReady) onUpdate(m.name, ready[m.name]);
       return;

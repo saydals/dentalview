@@ -20,6 +20,7 @@ interface Props {
 }
 
 export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gbzMergeSelection, onGbzMergeClick, onGbzMergeDoubleClick, onGbzExtractClick, gbzNotice }: Props) {
+  const [longNotice, setLongNotice] = useState<string | null>(null);
   const [confirmIndex, setConfirmIndex] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -88,10 +89,12 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
             key={m.name}
             draggable={!gbzMergeMode && !gbzExtractMode}
             onClick={() => {
+              if (m.kind === 'video' && m.unsupportedLong) { setLongNotice(m.name); return; }
               if (gbzMergeMode) { onGbzMergeClick?.(i); return; }
               if (gbzExtractMode) { onGbzExtractClick?.(i); return; }
             }}
             onDoubleClick={() => {
+              if (m.kind === 'video' && m.unsupportedLong) { setLongNotice(m.name); return; }
               if (gbzMergeMode) { onGbzMergeDoubleClick?.(i); return; }
               if (gbzExtractMode) return;
               onOpen(i);
@@ -134,7 +137,16 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
               className="relative rounded-md overflow-hidden bg-slate-800 ring-1 ring-slate-700 group-hover:ring-2 group-hover:ring-cyan-400 group-focus-visible:ring-2 group-focus-visible:ring-cyan-400 flex items-center justify-center transition"
               style={{ width: size, height: size }}
             >
-              {m.thumbUrl ? (
+              {m.kind === 'video' && m.unsupportedLong ? (
+                // 방어: 5분 초과 동영상은 추출 이미지 대신 재생 불가 표시
+                <span className="flex flex-col items-center gap-1 text-center px-2">
+                  <svg viewBox="0 0 24 24" className="w-8 h-8 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M4.9 4.9l14.2 14.2" />
+                  </svg>
+                  <span className="text-xs text-slate-400">재생 불가</span>
+                </span>
+              ) : m.thumbUrl ? (
                 <img src={m.thumbUrl} alt={m.name} draggable={false} className="max-w-full max-h-full object-contain" />
               ) : m.state === 'error' ? (
                 <span className="text-xs text-slate-500">미리보기 실패</span>
@@ -156,7 +168,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
                   </svg>
                 </span>
               )}
-              {m.kind === 'video' && (
+              {m.kind === 'video' && !m.unsupportedLong && (
                 <>
                   <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                     <div className="w-10 h-10 rounded-full bg-black/60 flex items-center justify-center">
@@ -175,6 +187,23 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
           );
         })}
       </div>
+
+      {longNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => setLongNotice(null)}>
+          <div className="bg-slate-800 border border-slate-600 rounded-lg p-5 w-80 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <p className="text-white text-sm mb-4">5분이 넘는 동영상은 지원하지 않습니다.</p>
+            <p className="text-slate-400 text-xs mb-4 truncate">{longNotice}</p>
+            <div className="flex justify-end">
+              <button
+                onClick={() => setLongNotice(null)}
+                className="px-3 py-1.5 rounded bg-slate-700 text-slate-200 text-sm hover:bg-slate-600"
+              >
+                확인
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmIndex !== null && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">

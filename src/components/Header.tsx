@@ -100,6 +100,12 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
     return () => { cancelled = true; off?.(); };
   }, []);
 
+  const minimizeWindow = async () => {
+    try {
+      await window.api?.minimizeWindow?.();
+    } catch { /* 무시 */ }
+  };
+
   const toggleWindowMode = async () => {
     try {
       const s = await window.api.toggleFullscreen();
@@ -301,6 +307,16 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
 
       <div className="ml-auto flex items-center gap-2">
         <span className="text-xs text-slate-400 truncate max-w-80">{rootName ? `📁 ${rootName}` : ''}</span>
+        <button
+          onClick={minimizeWindow}
+          className="w-10 h-10 shrink-0 rounded-md border border-slate-600 text-slate-200 hover:bg-slate-700 hover:text-white flex items-center justify-center"
+          title="최소화"
+          aria-label="최소화"
+        >
+          <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M5 12h14" />
+          </svg>
+        </button>
         <button
           onClick={toggleWindowMode}
           className="w-10 h-10 shrink-0 rounded-md border border-slate-600 text-slate-200 hover:bg-slate-700 hover:text-white flex items-center justify-center"

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('api', {
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
   quit: () => ipcRenderer.invoke('app:quit'),
   startCapture: (dir) => ipcRenderer.invoke('capture:start', dir),
+  startViewerCapture: (dir, rect) => ipcRenderer.invoke('capture:startViewer', dir, rect),
   getCaptureScreenshot: () => ipcRenderer.invoke('capture:getScreenshot'),
   confirmCapture: (rect) => ipcRenderer.invoke('capture:confirm', rect),
   cancelCapture: () => ipcRenderer.invoke('capture:cancel'),
@@ -46,6 +47,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   getWindowState: () => ipcRenderer.invoke('window:getState'),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggleFullscreen'),
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   onWindowStateChanged: (cb) => {
     const handler = (_e, state) => cb(state);
     ipcRenderer.on('window:stateChanged', handler);

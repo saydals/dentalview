@@ -18,6 +18,8 @@ interface Props {
   onSetDefaultPen?: (pen: PenTool) => void;
   /** 기본 화살표 색상 변경 콜백 */
   onSetDefaultArrowColor?: (color: PenColor) => void;
+  /** 뷰어 툴바 캡쳐: 툴바를 제외한 뷰어 영역 rect를 넘겨 메인에서 창을 캡쳐 */
+  onViewerCapture?: (rect: { x: number; y: number; width: number; height: number }) => void;
 }
 
 type Tool = 'red' | 'yellow' | 'blue' | 'arrow' | null;
@@ -26,6 +28,18 @@ type PenTool = 'red' | 'yellow' | 'blue' | 'arrow';
 
 const COLORS: Record<PenColor, string> = { red: '#ef4444', yellow: '#facc15', blue: '#3b82f6' };
 const MAX_ZOOM = 16;
+
+// 확대(줌) 상태 스냅샷: 창 포커스를 잃었다 돌아올 때 (Alt+Tab 등) 크기/원본크기
+// 재통보로 뷰가 z=1로 초기화되는 경우를 대비해 마지막 확대 상태를 보관한다.
+// 모듈 레벨에 두어 컴포넌트가 재마운트돼도 (같은 페이지 세션 내에서는) 유지된다.
+interface ZoomSnapshot {
+  path: string;
+  view: View;
+  size: { w: number; h: number };
+  nat: { w: number; h: number };
+  mode: ViewMode;
+}
+let zoomSnapshot: ZoomSnapshot | null = null;
 
 interface Pt {
   x: number;
@@ -100,17 +114,20 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
   }
 }
 
-export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', defaultArrowColor = 'red', onSetDefaultPen, onSetDefaultArrowColor }: Props) {
+export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', defaultArrowColor = 'red', onSetDefaultPen, onSetDefaultArrowColor, onViewerCapture }: Props) {
   const item = items[index];
   const isGbz = item.kind === 'gbz';
   const [gbzEntries, setGbzEntries] = useState<{ name: string; kind: 'image' | 'video' | 'gbz'; size: number; mod: number }[]>([]);
   const [gbzIndex, setGbzIndex] = useState(0);
+  // GBZ 토글: false=현재 사진, true=다음 사진 표시
+  const [gbzShowNext, setGbzShowNext] = useState(false);
   const [gbzUrl, setGbzUrl] = useState('');
   useEffect(() => {
-    if (!isGbz) { setGbzEntries([]); setGbzIndex(0); setGbzUrl(''); return; }
+    if (!isGbz) { setGbzEntries([]); setGbzIndex(0); setGbzShowNext(false); setGbzUrl(''); return; }
     let cancelled = false;
     setGbzEntries([]);
     setGbzIndex(0);
+    setGbzShowNext(false);
     setGbzUrl('');
     window.api.gbzList(item.path)
       .then(async (entries) => {
@@ -126,6 +143,7 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
 
   const gotoGbz = async (next: number) => {
     if (!isGbz || next < 0 || next >= gbzEntries.length) return;
+    setGbzShowNext(false);
     setGbzIndex(next);
     setStrokes([]);
     setDraft(null);
@@ -137,11 +155,28 @@ export default function FullViewer({ items, index, mode, onIndex, onExit, onConv
     } catch { /* 무시 */ }
   };
 
+  // GBZ 토글 버튼: 현재 사진 ↔ 다음 사진을 번갈아 표시 (다음 사진이 없으면 비활성화)
+  const toggleGbzNext = async () => {
+    if (!isGbz || gbzIndex >= gbzEntries.length - 1) return;
+    const next = !gbzShowNext;
+    setGbzShowNext(next);
+    setStrokes([]);
+    setDraft(null);
+    setNat(null);
+    try {
+      const p = await window.api.gbzExtractEntry(item.path, gbzEntries[next ? gbzIndex + 1 : gbzIndex].name);
+      setGbzUrl('media://file/' + encodeURIComponent(p));
+    } catch { /* 무시 */ }
+  };
+
   const originalUrl = isGbz ? gbzUrl : 'media://file/' + encodeURIComponent(item.path);
   // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
-  const [url, setUrl] = useState<string>(item.kind === 'video' && !isBrowserVideo(item.name) ? '' : originalUrl);
+  // 방어: 5분 초과 동영상은 어떤 경로로 열어도 재생하지 않는다
+  const tooLong = item.kind === 'video' && !!item.unsupportedLong;
+  const [url, setUrl] = useState<string>(tooLong || (item.kind === 'video' && !isBrowserVideo(item.name)) ? '' : originalUrl);
   const [convertPct, setConvertPct] = useState<number | null>(null);
   useEffect(() => {
+    if (tooLong) { setUrl(''); setConvertPct(null); return; }
     if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); setConvertPct(null); return; }
     let cancelled = false;
     setUrl('');
@@ -176,6 +211,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
   const [view, setViewState] = useState<View>({ z: 1, px: 0, py: 0 });
   // 열릴 때 기본팬으로 그리기 우선. 사용자가 다른 펜으로 바꾸면 이 이미지가 닫힐 때까지 유지된다.
   const [tool, setTool] = useState<Tool>(defaultPen);
+  const [captureBusy, setCaptureBusy] = useState(false);
   const [lastColor, setLastColor] = useState<PenColor>(defaultPen === 'arrow' ? defaultArrowColor : (defaultPen as PenColor));
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [draft, setDraft] = useState<Stroke | null>(null);
@@ -221,10 +257,27 @@ const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    const updateSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      // 창을 다른 앱으로 전환(Alt+Tab)했다 돌아오면 레이아웃이 순간 0이 되거나
+      // 같은 크기가 재통보될 수 있다. 이때 새 객체로 setSize하면 [nat,size,mode]
+      // 의존 리셋 이펙트가 재실행돼 확대가 풀리므로, 동일 크기는 무시하고
+      // 0 크기는 기존 크기를 유지한다.
+      if (w === 0 || h === 0) return;
+      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
-    setSize({ w: el.clientWidth, h: el.clientHeight });
+    updateSize();
     return () => ro.disconnect();
+  }, []);
+
+  // 원본 크기 반영: 크기가 같으면 기존 객체를 유지한다 (새 객체로 setNat하면
+  // [nat,size,mode] 의존 리셋 이펙트가 재실행돼 확대가 풀릴 수 있다)
+  const applyNat = useCallback((nw: number, nh: number) => {
+    if (!nw || !nh) return;
+    setNat((prev) => (prev && prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh }));
   }, []);
 
   // 이미지가 이미 로드된 경우 naturalWidth 보정
@@ -232,20 +285,93 @@ const videoRef = useRef<HTMLVideoElement>(null);
     if (item.kind !== 'image') return;
     const img = imgRef.current;
     if (!img) return;
-    const apply = () => {
-      if (img.naturalWidth && img.naturalHeight) setNat({ w: img.naturalWidth, h: img.naturalHeight });
-    };
+    const apply = () => applyNat(img.naturalWidth, img.naturalHeight);
     if (img.complete) apply();
     img.addEventListener('load', apply);
     return () => img.removeEventListener('load', apply);
-  }, [item.kind, url]);
+  }, [item.kind, url, applyNat]);
 
-  // 크기/모드/원본크기가 바뀌면 처음 보여주는 상태로 초기화
+  const pathRef = useRef(item.path);
+  pathRef.current = item.path;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  // 직전 컨테이너 크기 (크기 변경 시 확대 유지용)
+  const prevSizeRef = useRef(size);
+  // fit(처음 보여주는 상태) 적용 키: 사진/모드/원본크기 조합당 1회만 초기화한다
+  const fitKeyRef = useRef<string | null>(null);
+
+  // 사진/모드가 바뀔 때만 처음 보여주는 상태로 초기화한다.
+  // 창 크기만 바뀐 경우는 아래 이펙트에서 확대를 유지하므로 여기서는 건드리지 않는다.
+  // (기존에는 [nat, size, mode] 모두에 반응해, Alt+Tab 복귀 시 크기/원본크기가
+  //  재통보되는 것만으로 확대가 z=1로 풀렸다)
   useEffect(() => {
     if (!nat || size.w === 0) return;
+    const key = `${item.path}|${mode}|${nat.w}x${nat.h}`;
+    if (fitKeyRef.current === key) return;
+    fitKeyRef.current = key;
     const b = baseScale(mode, nat, size);
     setView({ z: 1, px: (size.w - nat.w * b) / 2, py: (size.h - nat.h * b) / 2 });
-  }, [nat, size, mode, setView]);
+  }, [nat, size, mode, item.path, setView]);
+
+  // 창 크기만 바뀐 경우: 확대 배율과 화면 중심을 유지한 채 재배치한다
+  useEffect(() => {
+    const prev = prevSizeRef.current;
+    prevSizeRef.current = size;
+    if (!nat || size.w === 0 || prev.w === 0) return;
+    if (prev.w === size.w && prev.h === size.h) return;
+    const bNew = baseScale(mode, nat, size);
+    const v = viewRef.current;
+    if (v.z <= 1.0001) {
+      setView({ z: 1, px: (size.w - nat.w * bNew) / 2, py: (size.h - nat.h * bNew) / 2 });
+      return;
+    }
+    const bOld = baseScale(mode, nat, prev);
+    const cx = (prev.w / 2 - v.px) / (bOld * v.z);
+    const cy = (prev.h / 2 - v.py) / (bOld * v.z);
+    setView(clampView({ z: v.z, px: size.w / 2 - cx * bNew * v.z, py: size.h / 2 - cy * bNew * v.z }));
+  }, [size, nat, mode, clampView, setView]);
+
+  // 확대 상태를 스냅샷으로 보관 (포커스 복귀 시 복원 대비).
+  // 사용자가 의도적으로 1배로 되돌린 경우 스냅샷도 지워 복원되지 않게 한다.
+  useEffect(() => {
+    if (view.z > 1.0001) {
+      if (nat && size.w > 0) {
+        zoomSnapshot = { path: item.path, view: { ...view }, size: { ...size }, nat: { ...nat }, mode };
+      }
+    } else if (zoomSnapshot && zoomSnapshot.path === item.path) {
+      zoomSnapshot = null;
+    }
+  }, [view, nat, size, mode, item.path]);
+  useEffect(() => () => { zoomSnapshot = null; }, []);
+
+  // 창 포커스를 잃었다 돌아왔을 때 (Alt+Tab 등) 확대가 풀려 있으면 스냅샷으로 복원
+  useEffect(() => {
+    const restore = () => {
+      const snap = zoomSnapshot;
+      if (!snap || snap.path !== pathRef.current) return;
+      if (viewRef.current.z > 1.0001) return;
+      const { nat: nNow, size: sNow } = geo.current;
+      if (!nNow || sNow.w === 0) return;
+      let { px, py } = snap.view;
+      if (snap.size.w !== sNow.w || snap.size.h !== sNow.h) {
+        const bSnap = baseScale(snap.mode, snap.nat, snap.size);
+        const bNow = baseScale(modeRef.current, nNow, sNow);
+        const cx = (snap.size.w / 2 - snap.view.px) / (bSnap * snap.view.z);
+        const cy = (snap.size.h / 2 - snap.view.py) / (bSnap * snap.view.z);
+        px = sNow.w / 2 - cx * bNow * snap.view.z;
+        py = sNow.h / 2 - cy * bNow * snap.view.z;
+      }
+      setView(clampView({ z: snap.view.z, px, py }));
+      fitKeyRef.current = `${snap.path}|${modeRef.current}|${nNow.w}x${nNow.h}`;
+    };
+    const onVis = () => { if (!document.hidden) restore(); };
+    window.addEventListener('focus', restore);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('focus', restore);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [clampView, setView]);
 
   // 휠 확대/축소 (최소 = 처음 상태)
   useEffect(() => {
@@ -459,6 +585,18 @@ const videoRef = useRef<HTMLVideoElement>(null);
     setCursor(next ? 'crosshair' : 'default');
   };
 
+  // 뷰어 캡쳐: 툴바를 제외한 뷰어 영역(areaRef)만 메인에 넘겨 그 안에서 드래그 선택
+  const handleViewerCapture = () => {
+    if (!onViewerCapture || captureBusy) return;
+    const el = areaRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    setCaptureBusy(true);
+    onViewerCapture({ x: r.x, y: r.y, width: r.width, height: r.height });
+    window.setTimeout(() => setCaptureBusy(false), 1500);
+  };
+
   const handleExit = useCallback(() => {
     (window as any).__fvJustExited = Date.now();
     (window as any).__fvWheelSteps = 0;
@@ -569,6 +707,13 @@ const videoRef = useRef<HTMLVideoElement>(null);
   <div className="fixed inset-0 z-50 bg-black flex select-none">
       {/* 뷰어 영역 */}
       <div ref={areaRef} className="relative flex-1 overflow-hidden bg-black">
+      {/* 방어: 5분 초과 동영상 안내 */}
+      {item.kind === 'video' && !!item.unsupportedLong && (
+        <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/70 z-10 px-4 text-center">
+          <div>5분이 넘는 동영상은 지원하지 않습니다.</div>
+        </div>
+      )}
+
 <div style={wrapperStyle}>
 {!url && item.kind === 'video' && item.thumbUrl && (
   <img src={item.thumbUrl} alt={item.name} draggable={false}
@@ -601,7 +746,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
           objectFit: 'contain',
           display: 'block',
         }}
-    onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+    onLoad={(e) => applyNat(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
   />
 )}
 {url && !(isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
@@ -620,7 +765,14 @@ const videoRef = useRef<HTMLVideoElement>(null);
             display: 'block',
           }}
 onLoadedMetadata={(e) => {
-                setNat({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight });
+                // 방어: 메타데이터 길이가 5분을 넘으면 재생을 즉시 중단한다
+                if (e.currentTarget.duration > 300) {
+                  e.currentTarget.pause();
+                  e.currentTarget.removeAttribute('src');
+                  e.currentTarget.load();
+                  return;
+                }
+                applyNat(e.currentTarget.videoWidth, e.currentTarget.videoHeight);
                 setDuration(e.currentTarget.duration);
               }}
     onPlay={() => {
@@ -733,10 +885,20 @@ onLoadedMetadata={(e) => {
             className="w-[84px] py-3 rounded-[10px] bg-orange-500 text-white flex flex-col items-center gap-1 shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
             title="GBZ 다음"
           >
+
             <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 18l6-6-6-6" />
             </svg>
             <span className="text-[17px] leading-none">다음</span>
+          </button>
+          {/* 버튼 하나 높이만큼 띄우고 배치하는 GBZ 현재↔다음 토글 (이전/다음 버튼과 동일 크기) */}
+          <button
+            disabled={gbzIndex >= gbzEntries.length - 1}
+            onClick={() => void toggleGbzNext()}
+            className="mt-[81px] w-[84px] h-[81px] rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            title={gbzShowNext ? '현재 사진' : '다음 사진'}
+          >
+            <span className="text-[36px] leading-none font-bold">&lt;&gt;</span>
           </button>
         </div>
       )}
@@ -782,6 +944,15 @@ onLoadedMetadata={(e) => {
             <path d="M9 18l6-6-6-6" />
           </svg>
         </ToolBtn>
+        {/* 캡쳐: 툴바 맨 아래에 고정 */}
+        <div className="mt-auto flex flex-col items-center">
+          <ToolBtn active={false} onClick={handleViewerCapture} label="캡쳐" disabled={captureBusy || !onViewerCapture}>
+            <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          </ToolBtn>
+        </div>
       </div>
     </div>
   );
