@@ -21,13 +21,13 @@ function ffmpegPath() {
 const THUMB_DIR = '.dv_thumbs';
 const INDEX_NAME = 'index.json';
 const ORDER_NAME = '.dv_order.json';
-const IMG_EXTS = ['.jpg', '.jpeg'];
+const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
 const VID_EXTS = ['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'];
 const GBZ_EXT = '.gbz';
 // Chromium 이 자체 디코딩 가능한 확장자만 렌더러에서 처리하고, 나머지는 ffmpeg 로 위임
 const BROWSER_VID_EXTS = ['.mp4', '.mov'];
 const MIME = {
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
   '.mp4': 'video/mp4', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
   '.flv': 'video/x-flv', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
 };
@@ -37,9 +37,10 @@ function readSettings() {
   try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
 }
 let saveQueue = Promise.resolve();
-function writeSettings(obj) {
+function updateSettings(changes) {
   saveQueue = saveQueue.then(async () => {
     try {
+      const obj = { ...readSettings(), ...changes };
       const f = settingsFile();
       await fs.mkdir(path.dirname(f), { recursive: true });
       await fs.writeFile(f, JSON.stringify(obj, null, 2), 'utf8');
@@ -59,9 +60,16 @@ function classify(name) {
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const byName = (a, b) => collator.compare(a, b);
 const mediaUrl = (p) => 'media://file/' + encodeURIComponent(p);
-// 썸네일 URL: 원본 메타와 썸네일 크기를 버전으로 붙여 브라우저 캐시가 안전하게 재사용하게 한다
+// 썸네일 URL: 원본 메타와 썸네일 크기를 버전으로 붙여 브라우저 캐시가 안전하게 재사용하게 한다.
+// 초기화(clearThumbs) 후에는 폴더별 세대 번호가 올라가 URL이 바뀌므로,
+// immutable 캐시에 남은 옛 이미지가 새 썸네일 대신 표시되지 않는다.
+const thumbGenByDir = new Map();
+function thumbGenFor(p) {
+  const dir = path.dirname(path.dirname(path.dirname(p)));
+  return thumbGenByDir.get(dir) || 0;
+}
 const thumbUrlFor = (p, meta, thumbSize) =>
-  mediaUrl(p) + '?v=' + encodeURIComponent(`${meta ? meta.mod || 0 : 0}-${meta ? meta.size || 0 : 0}-${thumbSizeDirName(thumbSize)}`);
+  mediaUrl(p) + '?v=' + encodeURIComponent(`${meta ? meta.mod || 0 : 0}-${meta ? meta.size || 0 : 0}-${thumbSizeDirName(thumbSize)}-g${thumbGenFor(p)}`);
 function decodePath(p) { try { return decodeURIComponent(p); } catch { return p; } }
 
 function fileResponse(filePath, req) {
@@ -167,6 +175,32 @@ function legacyThumbPath(dirPath, name) {
 function thumbPathFor(dirPath, name, thumbSize) {
   return path.join(thumbCacheDir(dirPath, thumbSize), name + '.jpg');
 }
+// 동영상 썸네일 생성: 호출 시점의 세대를 캡처하고, 폴더 락 안에서 다시 검증한다.
+// 초기화보다 먼저 들어온 작업이 삭제 이후에 도착하면 세대가 달라 폐기한다.
+async function videoThumb(dirPath, name, thumbSize, meta) {
+  const gen = thumbGenByDir.get(dirPath) || 0;
+  return withThumbDirLock(dirPath, async () => {
+    if ((thumbGenByDir.get(dirPath) || 0) !== gen) throw new Error('thumb generation changed');
+    return videoThumbLocked(dirPath, name, thumbSize, meta);
+  });
+}
+
+async function gbzThumb(dirPath, name, thumbSize, meta) {
+  const gen = thumbGenByDir.get(dirPath) || 0;
+  return withThumbDirLock(dirPath, async () => {
+    if ((thumbGenByDir.get(dirPath) || 0) !== gen) throw new Error('thumb generation changed');
+    return gbzThumbLocked(dirPath, name, thumbSize, meta);
+  });
+}
+
+async function saveThumb(dirPath, name, buffer, thumbSize, meta) {
+  const gen = thumbGenByDir.get(dirPath) || 0;
+  return withThumbDirLock(dirPath, async () => {
+    if ((thumbGenByDir.get(dirPath) || 0) !== gen) throw new Error('thumb generation changed');
+    return saveThumbLocked(dirPath, name, buffer, thumbSize, meta);
+  });
+}
+
 // 썸네일 인덱스를 크기별로 원자적으로 저장한다 (동시 쓰기 경합/손상 방지)
 const thumbIndexQueues = new Map();
 function updateThumbIndex(dirPath, thumbSize, mutator) {
@@ -195,6 +229,37 @@ function updateThumbIndex(dirPath, thumbSize, mutator) {
   });
   thumbIndexQueues.set(key, next.catch(() => {}));
   return next;
+}
+
+// 폴더 단위 락: 썸네일 생성/저장(checkThumb 복구 복사 포함)과 초기화 삭제를 직렬화한다.
+// 초기화 도중 진행 중인 쓰기가 삭제된 .dv_thumbs 를 다시 만드는 경합을 막는다.
+const thumbDirChains = new Map();
+function withThumbDirLock(dirPath, fn) {
+  const prev = thumbDirChains.get(dirPath) || Promise.resolve();
+  const run = prev.then(() => fn());
+  thumbDirChains.set(dirPath, run.then(() => {}, () => {}));
+  return run;
+}
+
+// 썸네일 초기화: 진행 중인 쓰기가 끝난 뒤 인덱스 큐를 비우고 폴더를 통째로 지운다
+async function clearThumbsIn(dirPath) {
+  return withThumbDirLock(dirPath, async () => {
+    thumbGenByDir.set(dirPath, (thumbGenByDir.get(dirPath) || 0) + 1);
+    const pending = [...thumbIndexQueues.entries()]
+      .filter(([k]) => k.startsWith(dirPath + '|'))
+      .map(([, v]) => v);
+    if (pending.length) await Promise.allSettled(pending);
+    for (const k of [...thumbIndexQueues.keys()]) {
+      if (k.startsWith(dirPath + '|')) thumbIndexQueues.delete(k);
+    }
+    try {
+      await fs.rm(path.join(dirPath, THUMB_DIR), { recursive: true, force: true });
+    } catch (e) {
+      console.error('clear thumbs failed', e);
+      return false;
+    }
+    return true;
+  });
 }
 
 // 이름순 목록을 저장 순서와 대조해 정렬한다 (삭제된 파일 제거, 새 파일은 맨 뒤에 추가)
@@ -259,7 +324,16 @@ const writeThumbIndex = (dirPath, idx, thumbSize) =>
 
 // 크기별 캐시 + 레거시 JPG 재사용 + 인덱스 재구축.
 // 인덱스가 없어도(손상 포함) 썸네일 JPG가 있고 원본보다 오래되지 않았으면 캐시로 인정한다.
+// 복구 복사/인덱스 재기록을 폴더 락 안에서 수행해 초기화와 경합하지 않게 한다.
 async function checkThumb(dirPath, thumbSize, list) {
+  const gen = thumbGenByDir.get(dirPath) || 0;
+  return withThumbDirLock(dirPath, async () => {
+    if ((thumbGenByDir.get(dirPath) || 0) !== gen) return { ready: {}, sameOpt: false };
+    return checkThumbLocked(dirPath, thumbSize, list);
+  });
+}
+
+async function checkThumbLocked(dirPath, thumbSize, list) {
   const key = thumbSizeDirName(thumbSize);
   const td = thumbCacheDir(dirPath, thumbSize);
   const idx = await readThumbIndex(dirPath, thumbSize);
@@ -352,7 +426,7 @@ const runFfmpeg = (args, opts = {}) =>
   });
 
 // 동영상 썸네일을 ffmpeg 로 추출해 .dv_thumbs 에 저장하고 media:// URL 반환
-async function videoThumb(dirPath, name, thumbSize, meta) {
+async function videoThumbLocked(dirPath, name, thumbSize, meta) {
   const src = path.join(dirPath, name);
   // 방어: 5분 초과 동영상은 썸네일도 추출하지 않는다
   if (isTooLong(await probeDuration(src).catch(() => undefined))) throw new Error(TOO_LONG_MSG);
@@ -580,7 +654,7 @@ async function nextGbzFileName(dirPath) {
     const candidate = n === 0 ? `${base}${GBZ_EXT}` : `${base}(${n})${GBZ_EXT}`;
     if (!(await pathExists(path.join(dirPath, candidate)))) {
       gbzSeqCache[base] = n + 1;
-      const s = readSettings(); s.gbzSeq = gbzSeqCache; await writeSettings(s);
+      await updateSettings({ gbzSeq: gbzSeqCache });
       return candidate;
     }
     n++;
@@ -606,6 +680,12 @@ function gbzEntries(zip) {
 }
 
 async function gbzMerge(dirPath, names, keepOriginals) {
+  // 병합 중 초기화와 경합하지 않도록 폴더 락 안에서 수행하고,
+  // 내부 삭제는 이미 락을 잡은 상태이므로 잠금 해제 버전을 호출한다
+  return withThumbDirLock(dirPath, () => gbzMergeLocked(dirPath, names, keepOriginals));
+}
+
+async function gbzMergeLocked(dirPath, names, keepOriginals) {
   if (!Array.isArray(names) || names.length < 2) throw new Error('병합할 파일을 2개 이상 선택하세요.');
   const zip = new JSZip();
   for (let i = 0; i < names.length; i++) {
@@ -627,7 +707,7 @@ async function gbzMerge(dirPath, names, keepOriginals) {
   if (ord) await writeFileOrder(dirPath, [...ord.filter((n) => n !== fileName), fileName]);
   if (!keepOriginals) {
     for (const srcName of names) {
-      await deleteMediaIn(dirPath, srcName).catch(() => {});
+      await deleteMediaInLocked(dirPath, srcName).catch(() => {});
     }
     const ord2 = await readFileOrder(dirPath);
     if (ord2) await writeFileOrder(dirPath, [...ord2.filter((n) => n !== fileName), fileName]);
@@ -671,29 +751,23 @@ async function gbzExtractEntry(gbzPath, entryName) {
   return out;
 }
 
-async function gbzThumb(dirPath, name, thumbSize, meta) {
+async function gbzThumbLocked(dirPath, name, thumbSize, meta) {
   const gbzPath = path.join(dirPath, name);
   const td = thumbCacheDir(dirPath, thumbSize);
   await fs.mkdir(td, { recursive: true });
   const out = path.join(td, name + '.jpg');
-  const entries = await gbzList(gbzPath);
+  const entries = gbzEntries(await loadGZip(gbzPath));
   if (entries.length === 0) throw new Error('GBZ 안에 파일이 없습니다.');
   const first = entries[0];
+  if (first.kind === 'image') {
+    // 일반 이미지와 같은 캔버스에서 검은 배경의 JPEG 썸네일을 만든다.
+    return { bytes: await first._file.async('uint8array'), mime: MIME[path.extname(first.name).toLowerCase()] };
+  }
   const tmpFile = await gbzExtractEntry(gbzPath, first.name);
   let stored = false;
   try {
-    if (first.kind === 'image') {
-      // 사진은 ffmpeg 변환 없이 원본 바이트를 그대로 캐시에 복사한다 (첫 파일 썸네일)
-      try {
-        await fs.copyFile(tmpFile, out + '.tmp.jpg');
-        const st = await fs.stat(out + '.tmp.jpg').catch(() => null);
-        if (st && st.size > 0) {
-          await fs.rename(out + '.tmp.jpg', out).catch(async () => { await fs.copyFile(out + '.tmp.jpg', out); await fs.rm(out + '.tmp.jpg', { force: true }).catch(() => {}); });
-          stored = true;
-        }
-      } catch { /* fall through */ }
-    } else if (first.kind === 'video') {
-      await videoThumb(path.dirname(tmpFile), path.basename(tmpFile), thumbSize, meta);
+    if (first.kind === 'video') {
+      await videoThumbLocked(path.dirname(tmpFile), path.basename(tmpFile), thumbSize, meta);
       await fs.copyFile(path.join(thumbCacheDir(path.dirname(tmpFile), thumbSize), path.basename(tmpFile) + '.jpg'), out).catch(() => {});
       stored = await pathExists(out);
     }
@@ -705,7 +779,7 @@ async function gbzThumb(dirPath, name, thumbSize, meta) {
   return thumbUrlFor(out, meta, thumbSize);
 }
 
-async function saveThumb(dirPath, name, buffer, thumbSize, meta) {
+async function saveThumbLocked(dirPath, name, buffer, thumbSize, meta) {
   const td = thumbCacheDir(dirPath, thumbSize);
   await fs.mkdir(td, { recursive: true });
   await fs.writeFile(path.join(td, name + '.jpg'), buffer);
@@ -713,7 +787,20 @@ async function saveThumb(dirPath, name, buffer, thumbSize, meta) {
   return thumbUrlFor(path.join(td, name + '.jpg'), meta, thumbSize);
 }
 
+// 파일 삭제/이동은 폴더 락 안에서 수행해 초기화 중 인덱스가 되살아나지 않게 한다
 async function deleteMediaIn(dirPath, name) {
+  return withThumbDirLock(dirPath, () => deleteMediaInLocked(dirPath, name));
+}
+
+async function moveMedia(srcDir, dstDir, name) {
+  if (srcDir === dstDir) return moveMediaLocked(srcDir, dstDir, name);
+  // 이동 방향과 무관하게 같은 순서로 잠근다.
+  const [first, second] = [srcDir, dstDir].sort();
+  return withThumbDirLock(first, () =>
+    withThumbDirLock(second, () => moveMediaLocked(srcDir, dstDir, name)));
+}
+
+async function deleteMediaInLocked(dirPath, name) {
   await fs.rm(path.join(dirPath, name), { force: true });
   await fs.rm(path.join(dirPath, THUMB_DIR, name + '.jpg'), { force: true });
   await fs.rm(path.join(dirPath, '.dv_playable', name.replace(/\.[^.]+$/, '') + '.mp4'), { force: true });
@@ -726,7 +813,7 @@ async function deleteMediaIn(dirPath, name) {
   if (ord) await writeFileOrder(dirPath, ord.filter((n) => n !== name));
 }
 
-async function moveMedia(srcDir, dstDir, name) {
+async function moveMediaLocked(srcDir, dstDir, name) {
   if (srcDir === dstDir) return;
   await fs.mkdir(dstDir, { recursive: true });
   // 대상 폴더에 같은 이름이 있으면 (1), (2)... 를 붙여 새 이름으로 저장
@@ -777,9 +864,7 @@ function nextCaptureName() {
   if (typeof captureCounter !== 'number') captureCounter = 0;
   captureCounter += 1;
   const seq = String(captureCounter).padStart(3, '0');
-  all.captureCounter = captureCounter;
-  all.captureDate = ymd;
-  writeSettings(all);
+  updateSettings({ captureCounter, captureDate: ymd });
   return `${ymd}-${seq}.jpg`;
 }
 
@@ -872,11 +957,16 @@ async function startViewerCapture(dir, rect) {
     // capturePage()는 창 전체 콘텐츠 기준 이미지이므로 bounds도 전체 콘텐츠 크기로 잡아야
     // confirmCapture의 sx/sy(실픽셀/DIP 스케일)가 맞는다 (뷰어 영역 크기로 잡으면 크롭이 어긋남)
     captureState.bounds = { width: contentBounds.width, height: contentBounds.height };
-    captureState.viewerOffset = { x: rect.x, y: rect.y };
+    // CSS 픽셀을 창 좌표(DIP)로 변환한다. 화면 배율은 confirmCapture에서 처리한다.
+    const zoom = mainWin.webContents.getZoomFactor();
+    const x = Math.round(rect.x * zoom);
+    const y = Math.round(rect.y * zoom);
+    captureState.viewerOffset = { x, y };
     closeOverlay();
     const overlay = new BrowserWindow({
-      x: Math.round(contentBounds.x + rect.x), y: Math.round(contentBounds.y + rect.y),
-      width: Math.round(rect.width), height: Math.round(rect.height),
+      x: contentBounds.x + x, y: contentBounds.y + y,
+      width: Math.round((rect.x + rect.width) * zoom) - x,
+      height: Math.round((rect.y + rect.height) * zoom) - y,
       frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
       resizable: false, movable: false, hasShadow: false,
       webPreferences: {
@@ -947,7 +1037,28 @@ function createWindow() {
   });
   if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  // 저장된 UI 크기를 처음 로드 전에 적용한다 (깜박임 방지)
+  applyUiZoom(win);
+  win.webContents.once('did-finish-load', () => applyUiZoom(win));
   return win;
+}
+
+// ---- UI 크기(zoom): 수동 조절만. 저장값이 없으면 100%로 시작 (해상도 자동 맞춤 없음) ----
+const UI_ZOOM_MIN = 0.5;
+const UI_ZOOM_MAX = 2.0;
+function normalizeUiZoom(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  const stepped = Math.round(v * 10) / 10;
+  return Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, stepped));
+}
+function storedUiZoom() {
+  return normalizeUiZoom(readSettings().uiZoom) ?? 1;
+}
+function applyUiZoom(win, zoom) {
+  if (!win || win.isDestroyed()) return;
+  // 값을 직접 넘긴 경우 그 값을 적용한다. 디스크 재독은 비동기 저장보다 늦어 한 단계 밀릴 수 있다.
+  const z = normalizeUiZoom(zoom) ?? storedUiZoom();
+  try { win.webContents.setZoomFactor(z); } catch { /* 무시 */ }
 }
 
 // media:// 스킴을 privileged 로 등록해야 BrowserWindow 에서 하위 리소스로 로딩할 수 있다.
@@ -1001,25 +1112,13 @@ app.whenReady().then(() => {
   ipcMain.handle('gbz:list', (_e, gbzPath) => gbzList(gbzPath));
   ipcMain.handle('gbz:extractEntry', (_e, gbzPath, entryName) => gbzExtractEntry(gbzPath, entryName));
   ipcMain.handle('gbz:thumb', (_e, dirPath, name, thumbSize, meta) => gbzThumb(dirPath, name, thumbSize, meta));
-  ipcMain.handle('fs:clearThumbs', async (_e, dirPath) => {
-    await fs.rm(path.join(dirPath, THUMB_DIR), { recursive: true, force: true }).catch(() => {});
-    return true;
-  });
+  ipcMain.handle('fs:clearThumbs', async (_e, dirPath) => clearThumbsIn(dirPath));
   ipcMain.handle('settings:get', async () => readSettings());
   // 헤더 Exit 버튼: 프로그램 종료 (preload의 quit() 대응)
   ipcMain.handle('app:quit', () => { app.quit(); });
 
   ipcMain.handle('settings:set', async (_e, key, value) => {
-    saveQueue = saveQueue.then(async () => {
-      const s = readSettings();
-      s[key] = value;
-      try {
-        const f = settingsFile();
-        await fs.mkdir(path.dirname(f), { recursive: true });
-        await fs.writeFile(f, JSON.stringify(s, null, 2), 'utf8');
-      } catch (e) { console.error('settings write failed', e); }
-    });
-    await saveQueue;
+    await updateSettings({ [key]: value });
     return true;
   });
   ipcMain.handle('convert:cancel', () => {
@@ -1055,6 +1154,16 @@ app.whenReady().then(() => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (win && !win.isDestroyed()) win.minimize();
     return true;
+  });
+  // UI 크기: 저장된 수동 줌값 조회/변경 (헤더 - / % / + 버튼용)
+  ipcMain.handle('ui:getZoom', () => storedUiZoom());
+  ipcMain.handle('ui:setZoom', async (e, value) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const z = normalizeUiZoom(value) ?? 1;
+    // 요청받은 값을 즉시 적용하고, 저장은 그 뒤에 완료를 기다린다 (한 단계 밀리는 적용 방지)
+    applyUiZoom(win, z);
+    await updateSettings({ uiZoom: z });
+    return z;
   });
 
   createWindow();

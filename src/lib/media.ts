@@ -10,7 +10,7 @@ const BROWSER_VID_EXTS = ['.mp4', '.mov'];
 export function classify(name: string): Kind | null {
   if (!name || name.startsWith('.')) return null;
   const l = name.toLowerCase();
-  if (l.endsWith('.jpg') || l.endsWith('.jpeg')) return 'image';
+  if (/\.(jpe?g|png|webp)$/.test(l)) return 'image';
   if (['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'].some((e) => l.endsWith(e))) return 'video';
   if (l.endsWith('.gbz')) return 'gbz';
   return null;
@@ -132,26 +132,39 @@ export async function loadThumbnails(
       return;
     }
     try {
-      if (m.kind === 'gbz') {
-        const thumbUrl = await window.api.gbzThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
-        if (!isCancelled()) onUpdate(m.name, thumbUrl);
-        return;
-      }
       // Chromium 이 못 읽는 포맷(avi/wmv/flv/mkv 등)은 메인 프로세스의 ffmpeg 로 썸네일 추출
       if (m.kind === 'video' && !isBrowserVideo(m.name)) {
         const thumbUrl = await window.api.videoThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
         if (!isCancelled()) onUpdate(m.name, thumbUrl);
         return;
       }
-      const url = fileUrl(m.path);
-      const blob = m.kind === 'image' ? await imageThumb(url, thumbSize) : await videoThumb(url, thumbSize);
+      let blob: Blob;
+      if (m.kind === 'gbz') {
+        const cover = await window.api.gbzThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
+        if (isCancelled()) return;
+        if (typeof cover === 'string') {
+          onUpdate(m.name, cover);
+          return;
+        }
+        const url = URL.createObjectURL(new Blob([cover.bytes], { type: cover.mime }));
+        try {
+          blob = await imageThumb(url, thumbSize);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } else {
+        const url = fileUrl(m.path);
+        blob = m.kind === 'image' ? await imageThumb(url, thumbSize) : await videoThumb(url, thumbSize);
+      }
       if (isCancelled()) return;
       let displayUrl: string;
       if (canWrite) {
         try {
           const b64 = await blobToBase64(blob);
+          if (isCancelled()) return;
           displayUrl = await window.api.saveThumb(dirPath, m.name, b64, thumbSize, { size: m.size, mod: m.mod });
         } catch {
+          if (isCancelled()) return;
           canWrite = false;
           displayUrl = URL.createObjectURL(blob);
         }
@@ -194,5 +207,5 @@ export async function moveMediaFile(src: FolderEntry, dst: FolderEntry, name: st
 }
 
 export async function clearThumbnails(folder: FolderEntry): Promise<void> {
-  await window.api.clearThumbs(folder.path).catch(() => {});
+  if (!await window.api.clearThumbs(folder.path)) throw new Error(folder.path);
 }

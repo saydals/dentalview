@@ -89,7 +89,45 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
   const [menu, setMenu] = useState<'thumb' | 'view' | 'gbz' | null>(null);
   const [draft, setDraft] = useState(thumbSize);
   const [isFullscreen, setIsFullscreen] = useState(true);
+  // UI 줌 (수동 조절만, 자동 해상도 맞춤 없음): Exit 왼쪽 Zoom 버튼에서 펼침
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [uiZoom, setUiZoom] = useState(1);
+  // 연속 클릭 시에도 IPC 응답을 기다리지 않고 즉시 다음 값을 계산하기 위한 동기 미러
+  const uiZoomRef = useRef(1);
+  const zoomRef = useRef<HTMLDivElement>(null);
   useEffect(() => setDraft(thumbSize), [thumbSize]);
+
+  useEffect(() => {
+    let cancelled = false;
+    window.api?.getUiZoom?.()
+      .then((z) => { if (!cancelled && typeof z === 'number') { uiZoomRef.current = z; setUiZoom(z); } })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!zoomOpen) return;
+    const h = (e: MouseEvent) => {
+      if (zoomRef.current && !zoomRef.current.contains(e.target as Node)) setZoomOpen(false);
+    };
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, [zoomOpen]);
+
+  const stepUiZoom = async (delta: number) => {
+    const prev = uiZoomRef.current;
+    const next = Math.min(2, Math.max(0.5, Math.round((prev + delta) * 10) / 10));
+    // 화면 표시와 다음 계산 기준을 응답 전에 먼저 반영한다 (연속 클릭 레이스 방지)
+    uiZoomRef.current = next;
+    setUiZoom(next);
+    try {
+      const z = await window.api.setUiZoom(next);
+      if (typeof z === 'number' && uiZoomRef.current === next) setUiZoom(z);
+    } catch {
+      uiZoomRef.current = prev;
+      setUiZoom(prev);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -290,6 +328,53 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
               className="w-full text-left rounded px-3 py-2 text-sm text-slate-200 hover:bg-slate-700"
             >
               풀기
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Zoom: 누르면 아래로 - / 현재%(표시 전용) / + 가 펼쳐진다 */}
+      <div className="relative" ref={zoomRef}>
+        <button
+          onClick={() => setZoomOpen(!zoomOpen)}
+          className={`flex items-center gap-2 px-4 h-10 rounded-md text-sm font-medium transition-colors ${
+            zoomOpen ? 'bg-cyan-600 text-white' : 'text-slate-200 hover:bg-slate-700'
+          }`}
+          title="화면 크기"
+        >
+          <svg className={iconCls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="11" cy="11" r="8" />
+            <path d="M21 21l-4.3-4.3M11 8v6M8 11h6" />
+          </svg>
+          Zoom
+          <svg width="10" height="10" viewBox="0 0 10 10" className="opacity-70">
+            <path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+        </button>
+        {zoomOpen && (
+          <div className="absolute left-0 top-12 z-40 rounded-lg border border-slate-600 bg-slate-800 p-2 shadow-2xl flex items-center gap-2">
+            <button
+              onClick={() => void stepUiZoom(-0.1)}
+              disabled={uiZoom <= 0.5}
+              className="w-10 h-10 shrink-0 rounded-md border border-slate-600 text-slate-200 hover:bg-slate-700 hover:text-white flex items-center justify-center disabled:opacity-40"
+              title="축소"
+              aria-label="UI 축소"
+            >
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M5 12h14" />
+              </svg>
+            </button>
+            <span className="min-w-14 text-center text-sm tabular-nums text-slate-200">{Math.round(uiZoom * 100)}%</span>
+            <button
+              onClick={() => void stepUiZoom(0.1)}
+              disabled={uiZoom >= 2}
+              className="w-10 h-10 shrink-0 rounded-md border border-slate-600 text-slate-200 hover:bg-slate-700 hover:text-white flex items-center justify-center disabled:opacity-40"
+              title="확대"
+              aria-label="UI 확대"
+            >
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
             </button>
           </div>
         )}

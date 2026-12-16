@@ -79,7 +79,7 @@ export interface DentalApi {
   gbzExtract(dirPath: string, name: string): Promise<{ extracted: string[] }>;
   gbzList(gbzPath: string): Promise<GbzEntry[]>;
   gbzExtractEntry(gbzPath: string, entryName: string): Promise<string>;
-  gbzThumb(dirPath: string, name: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string>;
+  gbzThumb(dirPath: string, name: string, thumbSize: number, meta: { size: number; mod: number }): Promise<string | { bytes: Uint8Array<ArrayBuffer>; mime: string }>;
   moveMedia(srcDir: string, dstDir: string, name: string): Promise<boolean>;
   clearThumbs(dirPath: string): Promise<boolean>;
   getSettings(): Promise<Record<string, any>>;
@@ -94,6 +94,8 @@ export interface DentalApi {
   getWindowState(): Promise<{ fullscreen: boolean }>;
   toggleFullscreen(): Promise<{ fullscreen: boolean }>;
   minimizeWindow(): Promise<boolean>;
+  getUiZoom(): Promise<number>;
+  setUiZoom(value: number): Promise<number>;
   onWindowStateChanged(cb: (state: { fullscreen: boolean }) => void): () => void;
 }
 

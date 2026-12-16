@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('api', {
   getWindowState: () => ipcRenderer.invoke('window:getState'),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggleFullscreen'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  getUiZoom: () => ipcRenderer.invoke('ui:getZoom'),
+  setUiZoom: (value) => ipcRenderer.invoke('ui:setZoom', value),
   onWindowStateChanged: (cb) => {
     const handler = (_e, state) => cb(state);
     ipcRenderer.on('window:stateChanged', handler);

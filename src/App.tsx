@@ -43,6 +43,9 @@ export default function App() {
   const settingsLoaded = useRef(false);
   // 폴더별 세션 캐시: 목록과 썸네일 URL을 메모리에 보관해 다시 들어오면 즉시 표시한다
   const folderCacheRef = useRef<Map<string, { thumbSize: number; items: MediaFile[] }>>(new Map());
+  const thumbGeneration = useRef(0);
+  const resettingThumbs = useRef(false);
+  const [thumbNotice, setThumbNotice] = useState('');
 
   const applyRoot = useCallback(
     (rootPathValue: string, name: string, list: FolderEntry[], settings?: Record<string, any>) => {
@@ -276,7 +279,15 @@ export default function App() {
   }, [folders, selectedId, gbzSelection, gbzBusy, exitGbzMode]);
 
   const handleResetThumbs = useCallback(async () => {
-    await Promise.all(folders.map((f) => clearThumbnails(f)));
+    if (resettingThumbs.current) return;
+    resettingThumbs.current = true;
+    thumbGeneration.current++;
+    setThumbNotice('썸네일 초기화 중…');
+    folderCacheRef.current.clear();
+    const results = await Promise.allSettled(folders.map(clearThumbnails));
+    const failed = folders.filter((_, i) => results[i].status === 'rejected');
+    setThumbNotice(failed.length ? '썸네일 초기화 실패 · ' + failed.map(f => f.name).join(', ') : '');
+    resettingThumbs.current = false;
     setReloadToken((x) => x + 1);
   }, [folders]);
 
@@ -358,6 +369,8 @@ export default function App() {
   };
   // 선택 폴더의 미디어 + 썸네일 (캐시 우선)
   useEffect(() => {
+    if (resettingThumbs.current) return;
+    const generation = thumbGeneration.current;
     const folder = folders.find((f) => f.id === selectedId);
     if (!folder) {
       setMedia([]);
@@ -365,10 +378,12 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    const isCancelled = () => cancelled || generation !== thumbGeneration.current;
     const objectUrls: string[] = [];
     const cacheKey = folder.path + '|' + thumbSize;
     const applyUpdates = (updates: Record<string, string | null>) => {
       setMedia((prev) => {
+        if (isCancelled()) return prev;
         const next = prev.map((m) =>
           m.name in updates
             ? { ...m, thumbUrl: updates[m.name] ?? undefined, state: updates[m.name] ? ('ready' as const) : ('error' as const) }
@@ -387,7 +402,7 @@ export default function App() {
       }
       let list: MediaFile[] = [];
       try { list = await window.api.listMedia(folder.path, thumbSize); } catch (e) { console.error(e); return; }
-      if (cancelled) return;
+      if (isCancelled()) return;
       const prevByName = new Map((cached?.items ?? []).map((m) => [m.name, m]));
       const pending = list.map((m) => {
         const prev = prevByName.get(m.name);
@@ -405,29 +420,35 @@ export default function App() {
         stillPending,
         thumbSize,
         (name, url) => {
-          if (cancelled) return;
+          if (isCancelled()) return;
           if (url && url.startsWith('blob:')) objectUrls.push(url);
           done++;
           setProgress({ done, total: stillPending.length });
           applyUpdates({ [name]: url });
         },
-        () => cancelled,
+        isCancelled,
         (readyMap) => {
-          if (cancelled) return;
+          if (isCancelled()) return;
           done += Object.keys(readyMap).length;
           setProgress({ done, total: stillPending.length });
           applyUpdates(readyMap);
         },
       );
-      if (!cancelled) {
+      if (!isCancelled()) {
         setMedia((prev) => {
-          folderCacheRef.current.set(cacheKey, { thumbSize, items: prev });
+          if (!isCancelled()) folderCacheRef.current.set(cacheKey, { thumbSize, items: prev });
           return prev;
         });
       }
     })();
     return () => {
       cancelled = true;
+      // 해제할 blob URL은 다음 방문 때 재사용하지 않는다.
+      const cached = folderCacheRef.current.get(cacheKey);
+      if (cached && objectUrls.length) {
+        cached.items = cached.items.map(m => m.thumbUrl?.startsWith('blob:')
+          ? { ...m, thumbUrl: undefined, state: 'pending' as const } : m);
+      }
       objectUrls.forEach((u) => URL.revokeObjectURL(u));
     };
   }, [folders, selectedId, thumbSize, reloadToken]);
@@ -454,9 +475,11 @@ export default function App() {
         name: newName, kind: 'video', path: newPath, size: 0, mod: 0,
         thumbPath: '', state: 'pending',
       };
+      if (resettingThumbs.current) return;
+      const generation = thumbGeneration.current;
       loadThumbnails({ id: folderPath, name: '', path: folderPath }, [entry], thumbSize, (name, url) => {
         setMedia((prev) => prev.map((m) => (m.name === name ? { ...m, thumbUrl: url ?? undefined, state: url ? ('ready' as const) : ('error' as const) } : m)));
-      }, () => false).catch(() => {});
+      }, () => generation !== thumbGeneration.current).catch(() => {});
     },
     [thumbSize],
   );
@@ -499,7 +522,7 @@ export default function App() {
               </svg>
             </div>
             <h2 className="text-xl font-semibold text-white mb-2">폴더를 열어 시작하세요</h2>
-            <p className="text-sm text-slate-400 mb-6">상단의 Open 으로 폴더를 선택하면 서브폴더의 JPG / MP4 파일을 썸네일로 볼 수 있습니다.</p>
+            <p className="text-sm text-slate-400 mb-6">상단의 Open으로 폴더를 선택하면 JPG, PNG, WebP 이미지와 동영상을 썸네일로 볼 수 있습니다.</p>
             <div className="flex flex-col items-center gap-3">
               <button onClick={handleOpen} className="px-6 py-2.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white font-medium">
                 Open Folder
@@ -529,7 +552,7 @@ export default function App() {
           <main className="flex-1 min-w-0 flex flex-col">
             <div className="flex-1 overflow-auto">
               {media.length === 0 && selected ? (
-                <div className="h-full flex items-center justify-center text-slate-500 text-sm">이 폴더에는 JPG / MP4 파일이 없습니다.</div>
+                <div className="h-full flex items-center justify-center text-slate-500 text-sm">이 폴더에 표시할 이미지, 동영상 또는 GBZ 파일이 없습니다.</div>
               ) : (
                 <ThumbGrid media={media} size={thumbSize} onOpen={setViewerIndex} onDelete={handleDeleteMedia} onReorder={handleReorderMedia} gbzMergeSelection={gbzMode === 'merge' ? gbzSelection : null} onGbzMergeClick={gbzMode === 'merge' ? handleGbzMergeClick : undefined} onGbzMergeDoubleClick={gbzMode === 'merge' ? handleGbzMergeDoubleClick : undefined} onGbzExtractClick={gbzMode === 'extract' ? handleGbzExtractClick : undefined} gbzNotice={gbzNotice} />
               )}
@@ -537,6 +560,7 @@ export default function App() {
             <footer className="h-8 shrink-0 flex items-center gap-4 px-4 text-xs text-slate-400 bg-slate-900 border-t border-slate-800">
               <span>{selected?.name}</span>
               <span>{media.length} files</span>
+              {thumbNotice && <span role="status" title={thumbNotice} className="truncate text-amber-300">{thumbNotice}</span>}
               {captureNotice && <span className="text-cyan-300 truncate max-w-md">{captureNotice}</span>}
               {progress.total > 0 && progress.done < progress.total && (
                 <span className="text-cyan-300">썸네일 처리 중… {progress.done}/{progress.total}</span>

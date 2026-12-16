@@ -871,31 +871,29 @@ onLoadedMetadata={(e) => {
           <button
             disabled={gbzIndex <= 0}
             onClick={() => gotoGbz(gbzIndex - 1)}
-            className="w-[84px] py-3 rounded-[10px] bg-orange-500 text-white flex flex-col items-center gap-1 shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            className="w-[84px] h-[81px] rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-700 disabled:text-orange-200 disabled:cursor-default"
             title="GBZ 이전"
           >
             <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M15 18l-6-6 6-6" />
             </svg>
-            <span className="text-[17px] leading-none">이전</span>
           </button>
           <button
             disabled={gbzIndex >= gbzEntries.length - 1}
             onClick={() => gotoGbz(gbzIndex + 1)}
-            className="w-[84px] py-3 rounded-[10px] bg-orange-500 text-white flex flex-col items-center gap-1 shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            className="w-[84px] h-[81px] rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-700 disabled:text-orange-200 disabled:cursor-default"
             title="GBZ 다음"
           >
 
             <svg viewBox="0 0 24 24" className="w-9 h-9" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 18l6-6-6-6" />
             </svg>
-            <span className="text-[17px] leading-none">다음</span>
           </button>
           {/* 버튼 하나 높이만큼 띄우고 배치하는 GBZ 현재↔다음 토글 (이전/다음 버튼과 동일 크기) */}
           <button
             disabled={gbzIndex >= gbzEntries.length - 1}
             onClick={() => void toggleGbzNext()}
-            className="mt-[81px] w-[84px] h-[81px] rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-900 disabled:text-orange-700 disabled:cursor-default"
+            className="mt-[81px] w-[84px] h-[81px] rounded-[10px] bg-orange-500 text-white flex items-center justify-center shadow-lg hover:bg-orange-400 disabled:bg-orange-700 disabled:text-orange-200 disabled:cursor-default"
             title={gbzShowNext ? '현재 사진' : '다음 사진'}
           >
             <span className="text-[36px] leading-none font-bold">&lt;&gt;</span>
@@ -986,12 +984,11 @@ function ToolBtn({
       disabled={disabled}
       title={label}
       {...rest}
-      className={`relative w-[84px] py-3 rounded-[10px] flex flex-col items-center gap-1 transition-colors disabled:opacity-40 ${
+      className={`relative w-[84px] h-[81px] rounded-[10px] flex items-center justify-center transition-colors disabled:opacity-40 ${
         active ? 'bg-cyan-600 text-white ring-2 ring-cyan-300' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
       }`}
     >
       {children}
-      <span className="text-[17px] leading-none">{label}</span>
       {isDefault && <span className="absolute bottom-1 right-1 w-3 h-3 rounded-full bg-orange-500" />}
     </button>
   );
