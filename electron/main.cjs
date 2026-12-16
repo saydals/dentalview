@@ -21,13 +21,14 @@ function ffmpegPath() {
 const THUMB_DIR = '.dv_thumbs';
 const INDEX_NAME = 'index.json';
 const ORDER_NAME = '.dv_order.json';
-const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
+const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'];
 const VID_EXTS = ['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'];
 const GBZ_EXT = '.gbz';
 // Chromium 이 자체 디코딩 가능한 확장자만 렌더러에서 처리하고, 나머지는 ffmpeg 로 위임
 const BROWSER_VID_EXTS = ['.mp4', '.mov'];
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.bmp': 'image/bmp', '.gif': 'image/gif',
   '.mp4': 'video/mp4', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
   '.flv': 'video/x-flv', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
 };

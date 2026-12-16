@@ -10,7 +10,7 @@ const BROWSER_VID_EXTS = ['.mp4', '.mov'];
 export function classify(name: string): Kind | null {
   if (!name || name.startsWith('.')) return null;
   const l = name.toLowerCase();
-  if (/\.(jpe?g|png|webp)$/.test(l)) return 'image';
+  if (/\.(jpe?g|png|webp|bmp|gif)$/.test(l)) return 'image';
   if (['.mp4', '.avi', '.wmv', '.flv', '.mov', '.mkv'].some((e) => l.endsWith(e))) return 'video';
   if (l.endsWith('.gbz')) return 'gbz';
   return null;

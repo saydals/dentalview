@@ -522,7 +522,7 @@ export default function App() {
               </svg>
             </div>
             <h2 className="text-xl font-semibold text-white mb-2">폴더를 열어 시작하세요</h2>
-            <p className="text-sm text-slate-400 mb-6">상단의 Open으로 폴더를 선택하면 JPG, PNG, WebP 이미지와 동영상을 썸네일로 볼 수 있습니다.</p>
+            <p className="text-sm text-slate-400 mb-6">상단의 Open으로 폴더를 선택하면 JPG, PNG, WebP, BMP, GIF 이미지와 동영상을 썸네일로 볼 수 있습니다.</p>
             <div className="flex flex-col items-center gap-3">
               <button onClick={handleOpen} className="px-6 py-2.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white font-medium">
                 Open Folder
