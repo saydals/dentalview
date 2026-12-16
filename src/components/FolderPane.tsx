@@ -5,7 +5,7 @@ interface Props {
   folders: FolderEntry[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onDropFile?: (targetFolderId: string, index: number) => void;
+  onDropFile?: (targetFolderId: string, sourcePath: string) => void;
   /** 폴더 드래그 재정렬: 대상 폴더 바로 앞에 끼워넣기 */
   onReorderFolder?: (draggedId: string, targetId: string) => void;
   startFolderId?: string | null;
@@ -109,7 +109,7 @@ export default function FolderPane({
                 onDragOver={(e) => {
                   const folderDrag = dragFolderId !== null;
                   if (!folderDrag && !onDropFile) return;
-                  if (!folderDrag && !e.dataTransfer.types.includes('text/plain')) return;
+                  if (!folderDrag && !e.dataTransfer.types.includes('application/x-dv-media')) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'move';
                   setDragOverId(f.id);
@@ -124,8 +124,8 @@ export default function FolderPane({
                     return;
                   }
                   if (!onDropFile) return;
-                  const idx = Number(e.dataTransfer.getData('text/plain'));
-                  if (!Number.isNaN(idx)) onDropFile(f.id, idx);
+                  const source = e.dataTransfer.getData('application/x-dv-media');
+                  if (source) onDropFile(f.id, source);
                 }}
                 onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {

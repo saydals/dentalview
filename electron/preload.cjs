@@ -3,20 +3,20 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   openFolder: (startPath) => ipcRenderer.invoke('dialog:openFolder', startPath || null),
   listRoot: (rootPath) => ipcRenderer.invoke('fs:listRoot', rootPath),
-  listMedia: (dirPath) => ipcRenderer.invoke('fs:listMedia', dirPath),
+  listMedia: (dirPath, size) => ipcRenderer.invoke('fs:listMedia', dirPath, size),
   setFileOrder: (dirPath, names) => ipcRenderer.invoke('fs:setFileOrder', dirPath, names),
   checkThumbs: (dirPath, thumbSize, list) => ipcRenderer.invoke('fs:checkThumbs', dirPath, thumbSize, list),
   saveThumb: (dirPath, name, base64, thumbSize, meta) =>
     ipcRenderer.invoke('fs:saveThumb', dirPath, name, base64, thumbSize, meta),
   videoThumb: (dirPath, name, thumbSize, meta) =>
     ipcRenderer.invoke('fs:videoThumb', dirPath, name, thumbSize, meta),
-  ensurePlayable: (filePath) => ipcRenderer.invoke('fs:ensurePlayable', filePath),
+  ensurePlayable: (filePath, id) => ipcRenderer.invoke('fs:ensurePlayable', filePath, id),
   onConvertProgress: (cb) => {
     const handler = (_e, data) => cb(data);
     ipcRenderer.on('convert:progress', handler);
     return () => ipcRenderer.removeListener('convert:progress', handler);
   },
-  cancelConvert: () => ipcRenderer.invoke('convert:cancel'),
+  cancelConvert: id => ipcRenderer.invoke('convert:cancel', id),
   optimizeFolder: (dirPath) => ipcRenderer.invoke('optimize:folder', dirPath),
   cancelOptimize: () => ipcRenderer.invoke('optimize:cancel'),
   onOptimizeProgress: (cb) => {
@@ -24,13 +24,13 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('optimize:progress', handler);
     return () => ipcRenderer.removeListener('optimize:progress', handler);
   },
-  deleteMedia: (dirPath, name) => ipcRenderer.invoke('fs:deleteMedia', dirPath, name),
-  gbzMerge: (dirPath, names, keepOriginals) => ipcRenderer.invoke('gbz:merge', dirPath, names, keepOriginals),
-  gbzExtract: (dirPath, name) => ipcRenderer.invoke('gbz:extract', dirPath, name),
+  deleteMedia: (dirPath, item) => ipcRenderer.invoke('fs:deleteMedia', dirPath, item),
+  gbzMerge: (dirPath, items, keepOriginals) => ipcRenderer.invoke('gbz:merge', dirPath, items, keepOriginals),
+  gbzExtract: (dirPath, item) => ipcRenderer.invoke('gbz:extract', dirPath, item),
   gbzList: (gbzPath) => ipcRenderer.invoke('gbz:list', gbzPath),
   gbzExtractEntry: (gbzPath, entryName) => ipcRenderer.invoke('gbz:extractEntry', gbzPath, entryName),
   gbzThumb: (dirPath, name, thumbSize, meta) => ipcRenderer.invoke('gbz:thumb', dirPath, name, thumbSize, meta),
-  moveMedia: (srcDir, dstDir, name) => ipcRenderer.invoke('fs:moveMedia', srcDir, dstDir, name),
+  moveMedia: (srcDir, dstDir, item) => ipcRenderer.invoke('fs:moveMedia', srcDir, dstDir, item),
   clearThumbs: (dirPath) => ipcRenderer.invoke('fs:clearThumbs', dirPath),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),

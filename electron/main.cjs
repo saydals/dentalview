@@ -3,14 +3,16 @@ const { app, BrowserWindow, dialog, ipcMain, protocol, screen, desktopCapturer }
 const path = require('path');
 const fs = require('fs/promises');
 const { createReadStream, readFileSync } = require('fs');
-const { spawn } = require('child_process');
+const { createVideoTools, publishVideo } = require('./video.cjs');
+const { pipeline } = require('node:stream/promises');
+const { createWriteStream } = require('node:fs');
 const JSZip = require('jszip');
 const crypto = require('crypto');
 
 // ffmpeg-static 바이너리 경로 (asar 내부에서는 app.asar.unpacked 로 치환해 실제 파일 실행)
 function ffmpegPath() {
   try {
-    const p = require('ffmpeg-static');
+    const p = /** @type {string | null} */ (/** @type {unknown} */ (require('ffmpeg-static')));
     if (!p) return null;
     return app.isPackaged ? p.replace('app.asar', 'app.asar.unpacked') : p;
   } catch { return null; }
@@ -35,19 +37,30 @@ const MIME = {
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function readSettings() {
-  try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+  try {
+    const s = JSON.parse(readFileSync(settingsFile(), 'utf8'));
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  } catch { return {}; }
 }
-let saveQueue = Promise.resolve();
-function updateSettings(changes) {
-  saveQueue = saveQueue.then(async () => {
+
+const pendingWrites = new Map();
+function writeJson(file, build) {
+  const prev = pendingWrites.get(file) || Promise.resolve();
+  const next = prev.catch(() => {}).then(async () => {
+    const tmp = file + '.' + crypto.randomUUID() + '.tmp';
     try {
-      const obj = { ...readSettings(), ...changes };
-      const f = settingsFile();
-      await fs.mkdir(path.dirname(f), { recursive: true });
-      await fs.writeFile(f, JSON.stringify(obj, null, 2), 'utf8');
-    } catch (e) { console.error('settings write failed', e); }
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(tmp, JSON.stringify(build(), null, 2), { flag: 'wx' });
+      await fs.rename(tmp, file);
+    } finally { await fs.rm(tmp, { force: true }).catch(console.error); }
   });
-  return saveQueue;
+  pendingWrites.set(file, next);
+  const release = () => { if (pendingWrites.get(file) === next) pendingWrites.delete(file); };
+  next.then(release, release);
+  return next;
+}
+function updateSettings(changes) {
+  return writeJson(settingsFile(), () => ({ ...readSettings(), ...changes }));
 }
 
 function classify(name) {
@@ -147,7 +160,7 @@ async function readFileOrder(dirPath) {
   return null;
 }
 const writeFileOrder = (dirPath, order) =>
-  fs.writeFile(path.join(dirPath, ORDER_NAME), JSON.stringify({ version: 1, order }, null, 2), 'utf8').catch(() => {});
+  writeJson(path.join(dirPath, ORDER_NAME), () => ({ version: 1, order }));
 
 // 자동 마이그레이션: 기존 전역 설정 thumbSize(예: 240)를 1회만 읽어 캐시 크기 목록에 편입한다
 let thumbSizesCache = null;
@@ -228,7 +241,9 @@ function updateThumbIndex(dirPath, thumbSize, mutator) {
       });
     } catch (e) { console.error('thumb index update failed', e); }
   });
-  thumbIndexQueues.set(key, next.catch(() => {}));
+  const tail = next.catch(() => {});
+  thumbIndexQueues.set(key, tail);
+  tail.then(() => { if (thumbIndexQueues.get(key) === tail) thumbIndexQueues.delete(key); });
   return next;
 }
 
@@ -238,7 +253,9 @@ const thumbDirChains = new Map();
 function withThumbDirLock(dirPath, fn) {
   const prev = thumbDirChains.get(dirPath) || Promise.resolve();
   const run = prev.then(() => fn());
-  thumbDirChains.set(dirPath, run.then(() => {}, () => {}));
+  const tail = run.then(() => {}, () => {});
+  thumbDirChains.set(dirPath, tail);
+  tail.then(() => { if (thumbDirChains.get(dirPath) === tail) thumbDirChains.delete(dirPath); });
   return run;
 }
 
@@ -278,10 +295,11 @@ function applyFileOrder(byNameList, savedOrder) {
   return out;
 }
 
-async function listMediaIn(dirPath, thumbSize) {
+async function listMediaIn(dirPath, thumbSize, signal) {
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
   const out = [];
   for (const e of entries) {
+    signal?.throwIfAborted();
     if (!e.isFile()) continue;
     const kind = classify(e.name);
     if (!kind) continue;
@@ -292,15 +310,18 @@ async function listMediaIn(dirPath, thumbSize) {
     const ts = thumbSize ?? Array.from(loadThumbSizes())[0] ?? 170;
     out.push({ name: e.name, kind, path: abs, size: st.size, mod: Math.floor(st.mtimeMs), thumbPath: path.join(dirPath, THUMB_DIR, thumbSizeDirName(ts), e.name + '.jpg') });
   }
-  // 동영상은 길이를 측정해 5분 초과면 재생 불가로 표시한다 (병렬 측정, 실패 시 차단 안 함)
-  await Promise.all(out.map(async (m) => {
-    if (m.kind !== 'video') return;
-    const duration = await probeDuration(m.path).catch(() => undefined);
-    if (typeof duration === 'number') {
-      m.duration = duration;
-      if (isTooLong(duration)) m.unsupportedLong = true;
+  const videos = out.filter(m => m.kind === 'video');
+  let index = 0;
+  async function probeNext() {
+    while (index < videos.length) {
+      signal?.throwIfAborted();
+      const m = videos[index++];
+      const duration = await probeDuration(m.path, signal).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (duration !== undefined) Object.assign(m, { duration, unsupportedLong: isTooLong(duration) });
     }
-  }));
+  }
+  await Promise.all([probeNext(), probeNext(), probeNext()]);
   out.sort((a, b) => byName(a.name, b.name));
   const saved = await readFileOrder(dirPath);
   const ordered = applyFileOrder(out, saved);
@@ -308,7 +329,7 @@ async function listMediaIn(dirPath, thumbSize) {
   if (saved) {
     const names = ordered.map((m) => m.name);
     const changed = saved.length !== names.length || saved.some((n, i) => n !== names[i]);
-    if (changed) await writeFileOrder(dirPath, names);
+    if (changed) await writeFileOrder(dirPath, names).catch(console.error);
   }
   return ordered;
 }
@@ -353,6 +374,7 @@ async function checkThumbLocked(dirPath, thumbSize, list) {
       ready[m.name] = thumbUrlFor(path.join(td, fileName), m, thumbSize);
       continue;
     }
+    if (it) continue; // 원본 정보가 다르면 이전 캐시 복구 금지
     // 레거시 위치의 기존 JPG 재사용 (인덱스가 없어도 된다)
     if (legacyFiles.has(fileName)) {
       try {
@@ -362,7 +384,7 @@ async function checkThumbLocked(dirPath, thumbSize, list) {
         ]);
         if (srcStat && thumbStat && thumbStat.size > 0 && thumbStat.mtimeMs >= srcStat.mtimeMs - 1) {
           await fs.mkdir(td, { recursive: true }).catch(() => {});
-          await fs.copyFile(path.join(legacyDir, fileName), path.join(td, fileName)).catch(() => {});
+          await fs.copyFile(path.join(legacyDir, fileName), path.join(td, fileName));
           ready[m.name] = thumbUrlFor(path.join(td, fileName), m, thumbSize);
           recovered[m.name] = { size: m.size, mod: m.mod };
           continue;
@@ -391,40 +413,8 @@ async function checkThumbLocked(dirPath, thumbSize, list) {
   return { ready, sameOpt };
 }
 
-const runFfmpeg = (args, opts = {}) =>
-  new Promise((resolve, reject) => {
-    const bin = ffmpegPath();
-    if (!bin) { reject(new Error('ffmpeg unavailable')); return; }
-    const proc = spawn(bin, args, { windowsHide: true });
-    if (opts.trackConvert) activeConvertChild = proc;
-    let err = '';
-    let lastPct = -1;
-    proc.stderr.on('data', (d) => {
-      err += d;
-      if (err.length > 65536) err = err.slice(-65536);
-      if (opts.onProgress) {
-        const dm = /Duration: (\d+):(\d+):([\d.]+)/.exec(err);
-        const tm = /time=(\d+):(\d+):([\d.]+)/g;
-        let m, last = null;
-        while ((m = tm.exec(err))) last = m;
-        if (dm && last) {
-          const totalUs = (Number(dm[1]) * 3600 + Number(dm[2]) * 60 + Number(dm[3])) * 1e6;
-          const curUs = (Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3])) * 1e6;
-          if (totalUs > 0) {
-            const pct = Math.min(100, Math.max(0, Math.round((curUs / totalUs) * 100)));
-            if (pct !== lastPct) { lastPct = pct; opts.onProgress(pct); }
-          }
-        }
-      }
-    });
-    proc.on('error', (e) => { if (activeConvertChild === proc) activeConvertChild = null; reject(e); });
-    proc.on('close', (code) => {
-      if (activeConvertChild === proc) activeConvertChild = null;
-      if (code === 0) resolve();
-      else if (opts.trackConvert && (optimizeCancelRequested || convertCancelRequested)) reject(new Error('cancelled'));
-      else reject(new Error(`ffmpeg exit ${code}: ${err.slice(-500)}`));
-    });
-  });
+const videoTools = createVideoTools(ffmpegPath);
+const probeDuration = async (file, signal) => (await videoTools.inspect(file, signal)).duration;
 
 // 동영상 썸네일을 ffmpeg 로 추출해 .dv_thumbs 에 저장하고 media:// URL 반환
 async function videoThumbLocked(dirPath, name, thumbSize, meta) {
@@ -437,7 +427,7 @@ async function videoThumbLocked(dirPath, name, thumbSize, meta) {
   const tmp = out + '.tmp.jpg';
   try {
     const args = toVideoThumbArgs(src, tmp, thumbSize);
-    await runFfmpeg(args);
+    await videoTools.run(args, { timeout: 30000 });
     const st = await fs.stat(tmp).catch(() => null);
     if (!st || st.size === 0) throw new Error('ffmpeg thumb empty');
     await fs.rename(tmp, out).catch(async () => { await fs.copyFile(tmp, out); await fs.rm(tmp, { force: true }).catch(() => {}); });
@@ -459,184 +449,113 @@ function toVideoThumbArgs(src, out, thumbSize) {
 const MAX_VIDEO_SEC = 300;
 const TOO_LONG_MSG = '5분이 넘는 동영상은 지원하지 않습니다.';
 
-// 동영상 재생 시간(초) 측정 — Duration 파싱만으로 디코딩 없이 빠르게 판정한다 (실패 시 undefined)
-function probeDuration(filePath) {
-  return new Promise((resolve) => {
-    const bin = ffmpegPath();
-    if (!bin) { resolve(undefined); return; }
-    const proc = spawn(bin, ['-hide_banner', '-i', filePath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(err);
-      if (!m) { resolve(undefined); return; }
-      const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-      resolve(Number.isFinite(sec) && sec >= 0 ? sec : undefined);
-    };
-    proc.stderr.on('data', (d) => { err += d; if (/Duration:/.test(err)) finish(); });
-    proc.on('close', finish);
-    proc.on('error', finish);
-    // 헤더 읽기 지연 시 무한 대기 방지
-    setTimeout(() => { try { proc.kill(); } catch { /* 무시 */ } finish(); }, 8000);
-  });
+const isTooLong = duration => typeof duration === 'number' && duration > MAX_VIDEO_SEC;
+async function pathExists(p) {
+  try { await fs.stat(p); return true; }
+  catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
 
-const isTooLong = (duration) => typeof duration === 'number' && duration > MAX_VIDEO_SEC;
-
-
-// ---- 재생 가능 변환 (같은 이름 .mp4 로 교체, 성공 시 원본 삭제) ----
-// ffmpeg 로 스트림 정보만 읽어 코덱을 판별한다 (ffprobe 대체)
-function probeStreams(filePath) {
-  return new Promise((resolve) => {
-    const bin = ffmpegPath();
-    if (!bin) { resolve(null); return; }
-    const proc = spawn(bin, ['-hide_banner', '-i', filePath], { windowsHide: true });
-    let err = '';
-    proc.stderr.on('data', (d) => { err += d; });
-    proc.on('error', () => resolve(null));
-    proc.on('close', () => {
-      const v = /Stream #\d+:\d+.*Video:\s*([A-Za-z0-9_]+)/.exec(err);
-      const a = /Stream #\d+:\d+.*Audio:\s*([A-Za-z0-9_]+)/.exec(err);
-      resolve({ video: v ? v[1].toLowerCase() : null, audio: a ? a[1].toLowerCase() : null });
-    });
-  });
+const sessionDir = path.join(require('os').tmpdir(), 'dentalview-' + crypto.randomUUID());
+const jobs = new Map();
+const busyVideos = new Set();
+function startJob(id, work) {
+  if (jobs.has(id)) throw new Error('이미 진행 중인 작업입니다.');
+  const controller = new AbortController();
+  const job = { controller, committing: false, done: null };
+  jobs.set(id, job);
+  job.done = Promise.resolve().then(() => work(controller.signal, job))
+    .finally(() => jobs.delete(id));
+  return job.done;
 }
-const isH264 = (c) => c === 'h264';
-const isAac = (c) => c === 'aac' || c === null;
-
-async function pathExists(p) { try { await fs.stat(p); return true; } catch { return false; } }
-
-// 재생 시 자동 변환과 동일한 판정: 확장자뿐 아니라 실제 코덱까지 검사한다.
-// 재생 불가 포맷(avi/wmv/flv/mkv)은 무조건 변환 대상이고, mp4/mov 도
-// 비디오가 h264 가 아니거나 오디오가 aac 가 아니면 변환 대상으로 본다.
-// (코덱을 읽지 못하면 재생 가능으로 보고 건너뛴다)
-async function probePlayable(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  if (!BROWSER_VID_EXTS.includes(ext)) return false;
-  const streams = await probeStreams(filePath);
-  if (!streams || !streams.video) return true;
-  return isH264(streams.video) && isAac(streams.audio);
+async function cancelJob(id) {
+  const job = jobs.get(id);
+  if (!job) return false;
+  const committed = job.committing;
+  job.controller.abort();
+  await job.done.catch(() => {});
+  return !committed;
 }
 
-async function convertAndReplace(filePath, onProgress) {
-  const dir = path.dirname(filePath);
-  const base = path.basename(filePath).replace(/\.[^.]+$/, '');
-  let target = path.join(dir, base + '.mp4');
-  for (let n = 1; await pathExists(target); n++) target = path.join(dir, `${base} (${n}).mp4`);
-
-  const tmp = target + '.tmp.mp4';
-  const streams = await probeStreams(filePath);
-  const copyOnly = streams && isH264(streams.video) && isAac(streams.audio);
-  const args = copyOnly
-    ? ['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', tmp]
-    : ['-y', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23',
-       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp];
-  try {
-    await runFfmpeg(args, onProgress ? { onProgress, trackConvert: true } : {});
-  } catch (e) {
-    // 변환 실패(깨진 원본 등): 임시 파일만 정리하고 원본은 그대로 유지한다
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    if (convertCancelRequested) throw new Error('cancelled');
-    throw e;
-  }
-
-  try {
-    const tst = await fs.stat(tmp).catch(() => null);
-    if (!tst || tst.size === 0) throw new Error('transcode empty');
-    const head = Buffer.alloc(12);
-    const fh = await fs.open(tmp, 'r');
-    try { await fh.read(head, 0, 12, 0); } finally { await fh.close(); }
-    if (head.toString('ascii', 4, 8) !== 'ftyp') throw new Error('not an mp4');
-
-    if (await pathExists(target)) throw new Error('target appeared during transcode');
-    await fs.copyFile(tmp, target);
-    await fs.rm(tmp, { force: true }).catch(() => {});
-  } catch (e) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    if (convertCancelRequested) throw new Error('cancelled');
-    throw e;
-  }
-  // 교체 성공 후에만 원본 삭제 (실패하면 원본 유지) + 구 썸네일/인덱스 정리 (새 .mp4 이름으로 재생성됨)
-  await fs.rm(filePath, { force: true }).catch(() => {});
-  const old = path.basename(filePath);
-  const newName = path.basename(target);
-  for (const sizeKey of loadThumbSizes()) {
-    const oldThumb = path.join(thumbCacheDir(dir, sizeKey), old + '.jpg');
-    const newThumb = path.join(thumbCacheDir(dir, sizeKey), newName + '.jpg');
-    await fs.copyFile(oldThumb, newThumb).catch(() => {});
-    await fs.rm(oldThumb, { force: true }).catch(() => {});
-    await updateThumbIndex(dir, sizeKey, (idx) => {
-      if (idx.items[old]) { idx.items[newName] = idx.items[old]; delete idx.items[old]; }
-    });
-  }
-  await fs.rm(path.join(dir, THUMB_DIR, old + '.jpg'), { force: true }).catch(() => {});
-  // 정렬 순서: 변환된 새 파일명에 같은 자리를 이어받게 한다
-  const ord = await readFileOrder(dir);
-  if (ord) {
-    const at = ord.indexOf(old);
-    if (at >= 0) { ord[at] = path.basename(target); await writeFileOrder(dir, ord); }
-  }
-  return target;
+async function withVideo(file, fn) {
+  if (busyVideos.has(file)) throw new Error('이미 처리 중인 동영상입니다.');
+  busyVideos.add(file);
+  try { return await fn(); } finally { busyVideos.delete(file); }
 }
 
-const inFlight = new Map();
-let convertCancelRequested = false;
-let optimizeCancelRequested = false;
-
-// 재생용 URL 보장: 브라우저 재생 가능 포맷이면 그대로, 아니면 변환해 같은 폴더의 .mp4 로 교체하고 그 URL 반환
-async function ensurePlayable(filePath, onProgress) {
-  // 방어: 5분 초과 동영상은 변환하지 않고 거부한다
-  if (isTooLong(await probeDuration(filePath).catch(() => undefined))) throw new Error(TOO_LONG_MSG);
-  const ext = path.extname(filePath).toLowerCase();
-  if (BROWSER_VID_EXTS.includes(ext)) return mediaUrl(filePath);
-  if (inFlight.has(filePath)) return inFlight.get(filePath);
-  const p = (async () => {
-    convertCancelRequested = false;
-    const replaced = await convertAndReplace(filePath, onProgress);
-    return mediaUrl(replaced);
-  })();
-  inFlight.set(filePath, p);
-  try { return await p; } finally { inFlight.delete(filePath); }
+// 일반 재생은 원본을 수정하지 않는다. 세션 종료 시 복사본을 지운다.
+function ensurePlayable(file, progress, id) {
+  return startJob(id, signal => withVideo(file, async () => {
+    signal.throwIfAborted();
+    const stat = await fs.stat(file);
+    const key = crypto.createHash('sha256').update(JSON.stringify([file, stat.size, stat.mtimeMs, stat.ctimeMs])).digest('hex');
+    const temp = path.join(sessionDir, key + '.mp4');
+    if (await pathExists(temp)) {
+      signal.throwIfAborted();
+      return mediaUrl(temp);
+    }
+    const info = await videoTools.inspect(file, signal);
+    if (isTooLong(info.duration)) throw new Error(TOO_LONG_MSG);
+    await fs.mkdir(sessionDir, { recursive: true });
+    try {
+      await videoTools.transcode(file, temp, info, signal, progress, false);
+      signal.throwIfAborted();
+      return mediaUrl(temp);
+    } catch (e) {
+      await fs.rm(temp, { force: true }).catch(console.error);
+      throw e;
+    }
+  }));
 }
 
-// 폴더 내 재생 불가 동영상을 찾아 일괄 변환 (원본 삭제, .mp4 로 교체)
-// 진행 상황은 'optimize:progress' 이벤트로 전송하고, 취소 시 진행 중이던 파일은 원본을 유지한다.
-async function optimizeFolder(win, dirPath) {
-  const send = (data) => {
+async function optimizeFolder(win, dirPath, signal, job) {
+  const send = data => {
     if (win && !win.isDestroyed()) win.webContents.send('optimize:progress', data);
   };
-  optimizeCancelRequested = false;
-  const items = await listMediaIn(dirPath);
-  const videos = items.filter((m) => m.kind === 'video');
-  const targets = [];
-  for (const v of videos) {
-    // 방어: 5분 초과 동영상은 일괄 변환 대상에서도 제외한다
-    if (v.unsupportedLong || isTooLong(v.duration)) continue;
-    if (!(await probePlayable(v.path))) targets.push(v);
-  }
-  if (targets.length === 0) return { ok: true, total: 0, done: 0, skipped: 0, cancelled: false, failedFiles: [] };
-  let done = 0, skipped = 0;
-  const failedFiles = [];
-  for (let i = 0; i < targets.length; i++) {
-    if (optimizeCancelRequested) break;
-    const v = targets[i];
-    send({ phase: 'converting', current: i + 1, total: targets.length, name: v.name, pct: 0, done, skipped, failedFiles: [...failedFiles] });
-    try {
-      await convertAndReplace(v.path, (pct) =>
-        send({ phase: 'converting', current: i + 1, total: targets.length, name: v.name, pct, done, skipped, failedFiles: [...failedFiles] }));
-      done++;
-    } catch (e) {
-      if (optimizeCancelRequested || (e && e.message === 'cancelled')) break;
-      console.error('optimize failed', v.name, e);
-      skipped++;
-      failedFiles.push(v.name);
+  const targets = [], failedFiles = [];
+  let total = 0;
+  let done = 0;
+  try {
+    const items = await listMediaIn(dirPath, undefined, signal);
+    for (const item of items) {
+      signal.throwIfAborted();
+      if (item.kind !== 'video' || item.unsupportedLong) continue;
+      try {
+        const info = await videoTools.inspect(item.path, signal);
+        if (!BROWSER_VID_EXTS.includes(path.extname(item.name).toLowerCase()) || !info.compatible)
+          targets.push({ item, info });
+      } catch (e) {
+        signal.throwIfAborted();
+        failedFiles.push(item.name);
+      }
     }
-  }
-  const cancelled = optimizeCancelRequested;
-  send({ phase: 'done', total: targets.length, done, skipped, cancelled, failedFiles });
-  return { ok: true, total: targets.length, done, skipped, cancelled, failedFiles };
+    total = targets.length + failedFiles.length;
+    for (const [i, { item, info }] of targets.entries()) {
+      signal.throwIfAborted();
+      const progress = pct => send({ phase: 'converting', current: i + 1, total: targets.length,
+        name: item.name, pct, done, skipped: failedFiles.length, failedFiles: [...failedFiles] });
+      progress(0);
+      try {
+        await withVideo(item.path, () => withThumbDirLock(dirPath, async () => {
+          signal.throwIfAborted();
+          await checkSource(dirPath, item);
+          const target = await publishVideo(item.path, info, videoTools, signal, progress,
+            active => { job.committing = active; });
+          done++;
+          const order = await readFileOrder(dirPath);
+          if (order) await writeFileOrder(dirPath, order.map(n => n === item.name ? path.basename(target) : n)).catch(console.error);
+          await removeCachedMedia(dirPath, item.name).catch(console.error);
+        }));
+      } catch (e) {
+        signal.throwIfAborted();
+        console.error('optimize failed', item.name, e);
+        failedFiles.push(item.name);
+      }
+    }
+  } catch (e) { if (!signal.aborted) throw e; }
+  const result = { ok: !failedFiles.length && !signal.aborted, total: total || failedFiles.length,
+    done, skipped: failedFiles.length, cancelled: signal.aborted, failedFiles };
+  send({ phase: 'done', ...result });
+  return result;
 }
 
 // ===== GBZ (병합/풀기) =====
@@ -680,40 +599,61 @@ function gbzEntries(zip) {
   return out;
 }
 
-async function gbzMerge(dirPath, names, keepOriginals) {
-  // 병합 중 초기화와 경합하지 않도록 폴더 락 안에서 수행하고,
-  // 내부 삭제는 이미 락을 잡은 상태이므로 잠금 해제 버전을 호출한다
-  return withThumbDirLock(dirPath, () => gbzMergeLocked(dirPath, names, keepOriginals));
+async function checkSource(dir, item) {
+  if (!item || !classify(item.name) || path.basename(item.name) !== item.name ||
+      path.join(dir, item.name) !== item.path) throw new Error('선택한 폴더와 파일이 다릅니다.');
+  const st = await fs.lstat(item.path);
+  if (!st.isFile() || st.size !== item.size || Math.floor(st.mtimeMs) !== item.mod)
+    throw new Error('선택 후 파일이 변경되었습니다. 목록을 새로 고쳐 주세요.');
 }
 
-async function gbzMergeLocked(dirPath, names, keepOriginals) {
-  if (!Array.isArray(names) || names.length < 2) throw new Error('병합할 파일을 2개 이상 선택하세요.');
-  const zip = new JSZip();
-  for (let i = 0; i < names.length; i++) {
-    const srcName = names[i];
-    const srcPath = path.join(dirPath, srcName);
-    const st = await fs.stat(srcPath).catch(() => null);
-    if (!st || !st.isFile()) throw new Error(`파일을 찾을 수 없습니다: ${srcName}`);
-    if (classify(srcName) !== 'image') throw new Error(`사진만 병합할 수 있습니다: ${srcName}`);
-    const data = await fs.readFile(srcPath);
-    const ext = path.extname(srcName).toLowerCase();
-    const inner = `${String(i + 1).padStart(2, '0')}${ext}`;
-    zip.file(inner, data, { compression: 'STORE' });
-  }
-  const fileName = await nextGbzFileName(dirPath);
-  const filePath = path.join(dirPath, fileName);
-  const buf = await zip.generateAsync({ type: 'nodebuffer' });
-  await fs.writeFile(filePath, buf);
-  const ord = await readFileOrder(dirPath);
-  if (ord) await writeFileOrder(dirPath, [...ord.filter((n) => n !== fileName), fileName]);
-  if (!keepOriginals) {
-    for (const srcName of names) {
-      await deleteMediaInLocked(dirPath, srcName).catch(() => {});
+function gbzMerge(dir, items, keepOriginals) {
+  return withThumbDirLock(dir, async () => {
+    if (!Array.isArray(items) || items.length < 2 || new Set(items.map(i => i.path)).size !== items.length)
+      throw new Error('서로 다른 사진을 2개 이상 선택하세요.');
+    const zip = new JSZip();
+    let total = 0;
+    for (const [i, item] of items.entries()) {
+      await checkSource(dir, item);
+      if (classify(item.name) !== 'image') throw new Error('사진만 병합할 수 있습니다.');
+      total += item.size;
+      // JSZip은 검증 시 전체 압축 파일을 읽으므로 출력 크기도 제한한다.
+      if (total > 512 * 1024 * 1024 || items.length > 65534)
+        throw new Error('512MB 이하로 나누어 병합하세요.');
+      const inner = String(i + 1).padStart(2, '0') + path.extname(item.name).toLowerCase();
+      const source = require('node:stream').Readable.from((async function* () {
+        yield* createReadStream(item.path);
+      })(), { objectMode: false });
+      zip.file(inner, source, { compression: 'STORE' });
     }
-    const ord2 = await readFileOrder(dirPath);
-    if (ord2) await writeFileOrder(dirPath, [...ord2.filter((n) => n !== fileName), fileName]);
-  }
-  return { fileName, filePath };
+    const fileName = await nextGbzFileName(dir);
+    const filePath = path.join(dir, fileName);
+    const temp = path.join(dir, '.dv-' + crypto.randomUUID() + '.tmp');
+    try {
+      await pipeline(zip.generateNodeStream({ streamFiles: true }), createWriteStream(temp, { flags: 'wx' }));
+      await fs.copyFile(temp, filePath, fs.constants.COPYFILE_EXCL);
+      try {
+        const verified = await JSZip.loadAsync(await fs.readFile(filePath), { checkCRC32: true });
+        const entries = gbzEntries(verified);
+        if (entries.length !== items.length || entries.some((e, i) => e.size !== items[i].size))
+          throw new Error('GBZ 검증 실패');
+      } catch (error) {
+        await fs.unlink(filePath).catch(console.error);
+        throw error;
+      }
+      for (const item of items) await checkSource(dir, item);
+    } finally { await fs.rm(temp, { force: true }).catch(console.error); }
+    const failedDeletes = [];
+    if (!keepOriginals) {
+      for (const item of items) {
+        try { await deleteMediaInLocked(dir, item); }
+        catch { failedDeletes.push(item.name); }
+      }
+    }
+    const ord = await readFileOrder(dir);
+    if (ord) await writeFileOrder(dir, [...ord.filter(n => n !== fileName), fileName]).catch(console.error);
+    return { fileName, filePath, failedDeletes };
+  });
 }
 async function gbzExtract(dirPath, name) {
   const gbzPath = path.join(dirPath, name);
@@ -727,7 +667,7 @@ async function gbzExtract(dirPath, name) {
     const stem = path.basename(e.name, ext);
     let outName = e.name;
     for (let n = 1; await pathExists(path.join(dirPath, outName)); n++) outName = `${stem}(${n})${ext}`;
-    await fs.writeFile(path.join(dirPath, outName), data);
+    await fs.writeFile(path.join(dirPath, outName), data, { flag: 'wx' });
     extracted.push(outName);
     const ord = await readFileOrder(dirPath);
     if (ord) await writeFileOrder(dirPath, [...ord.filter((n) => n !== outName), outName]);
@@ -745,10 +685,14 @@ async function gbzExtractEntry(gbzPath, entryName) {
   const data = await f.async('nodebuffer');
   const hash = crypto.createHash('md5').update(gbzPath + '|' + entryName).digest('hex').slice(0, 12);
   const ext = path.extname(entryName) || '.jpg';
-  const tmpDir = path.join(require('os').tmpdir(), 'dentalview-gbz');
+  const tmpDir = sessionDir;
   await fs.mkdir(tmpDir, { recursive: true });
   const out = path.join(tmpDir, `${hash}${ext}`);
-  await fs.writeFile(out, data);
+  const temp = out + '.' + crypto.randomUUID();
+  try {
+    await fs.writeFile(temp, data, { flag: 'wx' });
+    await fs.rename(temp, out);
+  } finally { await fs.rm(temp, { force: true }).catch(console.error); }
   return out;
 }
 
@@ -789,60 +733,55 @@ async function saveThumbLocked(dirPath, name, buffer, thumbSize, meta) {
 }
 
 // 파일 삭제/이동은 폴더 락 안에서 수행해 초기화 중 인덱스가 되살아나지 않게 한다
-async function deleteMediaIn(dirPath, name) {
-  return withThumbDirLock(dirPath, () => deleteMediaInLocked(dirPath, name));
+function deleteMediaIn(dir, item) {
+  return withThumbDirLock(dir, () => deleteMediaInLocked(dir, item));
 }
 
-async function moveMedia(srcDir, dstDir, name) {
-  if (srcDir === dstDir) return moveMediaLocked(srcDir, dstDir, name);
-  // 이동 방향과 무관하게 같은 순서로 잠근다.
+function moveMedia(srcDir, dstDir, item) {
+  if (srcDir === dstDir) return;
   const [first, second] = [srcDir, dstDir].sort();
   return withThumbDirLock(first, () =>
-    withThumbDirLock(second, () => moveMediaLocked(srcDir, dstDir, name)));
+    withThumbDirLock(second, () => moveMediaLocked(srcDir, dstDir, item)));
 }
 
-async function deleteMediaInLocked(dirPath, name) {
-  await fs.rm(path.join(dirPath, name), { force: true });
+async function deleteMediaInLocked(dirPath, item) {
+  await checkSource(dirPath, item);
+  await fs.unlink(item.path);
+  await removeCachedMedia(dirPath, item.name).catch(console.error);
+  const ord = await readFileOrder(dirPath);
+  if (ord) await writeFileOrder(dirPath, ord.filter(n => n !== item.name)).catch(console.error);
+}
+
+async function removeCachedMedia(dirPath, name) {
   await fs.rm(path.join(dirPath, THUMB_DIR, name + '.jpg'), { force: true });
   await fs.rm(path.join(dirPath, '.dv_playable', name.replace(/\.[^.]+$/, '') + '.mp4'), { force: true });
   for (const sizeKey of loadThumbSizes()) {
     await fs.rm(path.join(thumbCacheDir(dirPath, sizeKey), name + '.jpg'), { force: true }).catch(() => {});
     await updateThumbIndex(dirPath, sizeKey, (idx) => { delete idx.items[name]; });
   }
-  // 정렬 순서 목록에서도 제거
-  const ord = await readFileOrder(dirPath);
-  if (ord) await writeFileOrder(dirPath, ord.filter((n) => n !== name));
 }
 
-async function moveMediaLocked(srcDir, dstDir, name) {
-  if (srcDir === dstDir) return;
+async function moveMediaLocked(srcDir, dstDir, item) {
+  await checkSource(srcDir, item);
+  const { name } = item;
   await fs.mkdir(dstDir, { recursive: true });
   // 대상 폴더에 같은 이름이 있으면 (1), (2)... 를 붙여 새 이름으로 저장
   const ext = path.extname(name);
   const stem = path.basename(name, ext);
   let destName = name;
-  let i = 1;
-  while (true) {
-    try { await fs.access(path.join(dstDir, destName)); } catch { break; }
-    destName = `${stem} (${i})${ext}`;
-    i += 1;
-  }
-  await fs.copyFile(path.join(srcDir, name), path.join(dstDir, destName));
-  await fs.rm(path.join(srcDir, name), { force: true });
-  await fs.rm(path.join(srcDir, THUMB_DIR, name + '.jpg'), { force: true });
-  for (const sizeKey of loadThumbSizes()) {
-    const srcThumb = path.join(thumbCacheDir(srcDir, sizeKey), name + '.jpg');
-    const dstThumb = path.join(thumbCacheDir(dstDir, sizeKey), destName + '.jpg');
-    const sIdx = await readThumbIndex(srcDir, sizeKey);
-    const meta = sIdx && sIdx.items[name] ? sIdx.items[name] : null;
+  for (let i = 1; ; i++) {
     try {
-      await fs.mkdir(path.dirname(dstThumb), { recursive: true });
-      await fs.copyFile(srcThumb, dstThumb);
-    } catch { /* 썸네일 없음 */ }
-    await fs.rm(srcThumb, { force: true }).catch(() => {});
-    await updateThumbIndex(srcDir, sizeKey, (idx) => { delete idx.items[name]; });
-    if (meta) await updateThumbIndex(dstDir, sizeKey, (idx) => { idx.items[destName] = meta; });
+      await fs.copyFile(item.path, path.join(dstDir, destName), fs.constants.COPYFILE_EXCL);
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      destName = stem + ' (' + i + ')' + ext;
+    }
   }
+  await checkSource(srcDir, item);
+  await fs.unlink(item.path);
+  await removeCachedMedia(srcDir, name).catch(console.error);
+  await removeCachedMedia(dstDir, destName).catch(console.error);
   const sOrd = await readFileOrder(srcDir);
   if (sOrd) await writeFileOrder(srcDir, sOrd.filter((n) => n !== name));
   const dOrd = await readFileOrder(dstDir);
@@ -851,29 +790,35 @@ async function moveMediaLocked(srcDir, dstDir, name) {
 
 // ===== 화면 캡쳐 =====
 let captureState = { overlay: null, image: null, dir: null, mainWin: null, bounds: null, viewerOffset: null };
-let captureCounter = null; // 최근 발급 번호 (날짜 무관 누적)
-
-function nextCaptureName() {
-  const all = readSettings();
+async function saveCapture(dir, bytes) {
+  const settings = readSettings();
   const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-  if (all.captureDate !== ymd) {
-    captureCounter = 0;
-  } else if (captureCounter === null) {
-    captureCounter = typeof all.captureCounter === 'number' ? all.captureCounter : 0;
+  const date = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('');
+  let n = settings.captureDate === date && Number.isSafeInteger(settings.captureCounter) ? settings.captureCounter : 0;
+  await fs.mkdir(dir, { recursive: true });
+  for (;;) {
+    const fileName = date + '-' + String(++n).padStart(3, '0') + '.jpg';
+    const filePath = path.join(dir, fileName);
+    try { await fs.writeFile(filePath, bytes, { flag: 'wx' }); }
+    catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    await updateSettings({ captureCounter: n, captureDate: date }).catch(console.error);
+    return { filePath, fileName };
   }
-  if (typeof captureCounter !== 'number') captureCounter = 0;
-  captureCounter += 1;
-  const seq = String(captureCounter).padStart(3, '0');
-  updateSettings({ captureCounter, captureDate: ymd });
-  return `${ymd}-${seq}.jpg`;
 }
 
 function closeOverlay() {
-  if (captureState.overlay && !captureState.overlay.isDestroyed()) {
-    captureState.overlay.close();
-  }
+  const overlay = captureState.overlay;
   captureState.overlay = null;
+  if (overlay && !overlay.isDestroyed()) overlay.close();
+}
+
+async function showOverlay(overlay) {
+  captureState.overlay = overlay;
+  const recover = () => { if (captureState.overlay === overlay) cancelCapture(); };
+  overlay.once('closed', recover);
+  overlay.webContents.once('render-process-gone', recover);
+  overlay.setAlwaysOnTop(true, 'screen-saver');
+  await overlay.loadFile(path.join(__dirname, 'capture-overlay.html'));
 }
 
 function restoreMainWindow() {
@@ -928,10 +873,7 @@ async function startCapture(dir) {
         contextIsolation: true, nodeIntegration: false,
       },
     });
-    overlay.setAlwaysOnTop(true, 'screen-saver');
-    overlay.loadFile(path.join(__dirname, 'capture-overlay.html'));
-    captureState.overlay = overlay;
-    overlay.on('closed', () => { if (captureState.overlay === overlay) captureState.overlay = null; });
+    await showOverlay(overlay);
     return { ok: true };
   } catch (e) {
     console.error('capture start failed', e);
@@ -951,7 +893,7 @@ async function startViewerCapture(dir, rect) {
     if (!mainWin || mainWin.isDestroyed() || !mainWin.webContents) return { ok: false, error: '메인 창을 찾을 수 없습니다.' };
     captureState.mainWin = mainWin;
     const image = await mainWin.webContents.capturePage();
-    if (!image || image.isEmpty()) return { ok: false, error: '화면 캡쳐에 실패했습니다.' };
+    if (!image || image.isEmpty()) throw new Error('화면 캡쳐에 실패했습니다.');
     captureState.image = image;
     captureState.dir = dir;
     const contentBounds = mainWin.getContentBounds();
@@ -975,10 +917,7 @@ async function startViewerCapture(dir, rect) {
         contextIsolation: true, nodeIntegration: false,
       },
     });
-    overlay.setAlwaysOnTop(true, 'screen-saver');
-    overlay.loadFile(path.join(__dirname, 'capture-overlay.html'));
-    captureState.overlay = overlay;
-    overlay.on('closed', () => { if (captureState.overlay === overlay) captureState.overlay = null; });
+    await showOverlay(overlay);
     return { ok: true };
   } catch (e) {
     console.error('viewer capture start failed', e);
@@ -1001,14 +940,10 @@ async function confirmCapture(rect) {
     const cw = Math.min(size.width - cx, Math.max(1, Math.round(rect.width * sx)));
     const ch = Math.min(size.height - cy, Math.max(1, Math.round(rect.height * sy)));
     const cropped = img.crop({ x: cx, y: cy, width: cw, height: ch });
-    const fileName = nextCaptureName();
-    const filePath = path.join(captureState.dir, fileName);
-    await fs.mkdir(captureState.dir, { recursive: true });
-    await fs.writeFile(filePath, cropped.toJPEG(90));
-    // 캡쳐 파일은 정렬 순서 맨 뒤에 추가 (순서 파일이 있을 때만 갱신)
-    const capOrd = await readFileOrder(captureState.dir);
-    if (capOrd) await writeFileOrder(captureState.dir, [...capOrd.filter((n) => n !== fileName), fileName]);
     const dir = captureState.dir;
+    const { fileName, filePath } = await saveCapture(dir, cropped.toJPEG(90));
+    const capOrd = await readFileOrder(dir);
+    if (capOrd) await writeFileOrder(dir, [...capOrd.filter(n => n !== fileName), fileName]).catch(console.error);
     const win = captureState.mainWin;
     closeOverlay();
     captureState.image = null;
@@ -1069,8 +1004,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 app.whenReady().then(() => {
-  const gbzTmpDir = path.join(require('os').tmpdir(), 'dentalview-gbz');
-  fs.rm(gbzTmpDir, { recursive: true, force: true }).catch(() => {});
+  let currentScan;
   protocol.handle('media', (req) => {
     const u = new URL(req.url);
     return fileResponse(decodePath(u.pathname.replace(/^\//, '')), req);
@@ -1084,7 +1018,11 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('fs:listRoot', async (_e, rootPath) =>
     rootPath ? { rootPath, rootName: path.basename(rootPath), folders: await listRoot(rootPath) } : null);
-  ipcMain.handle('fs:listMedia', async (_e, dirPath, thumbSize) => listMediaIn(dirPath, thumbSize));
+  ipcMain.handle('fs:listMedia', (_e, dirPath, thumbSize) => {
+    currentScan?.abort();
+    currentScan = new AbortController();
+    return listMediaIn(dirPath, thumbSize, currentScan.signal);
+  });
   ipcMain.handle('fs:setFileOrder', async (_e, dirPath, names) => {
     if (Array.isArray(names) && names.every((n) => typeof n === 'string')) await writeFileOrder(dirPath, names);
     return true;
@@ -1094,22 +1032,22 @@ app.whenReady().then(() => {
     saveThumb(dirPath, name, Buffer.from(base64, 'base64'), thumbSize, meta));
   ipcMain.handle('fs:videoThumb', async (_e, dirPath, name, thumbSize, meta) =>
     videoThumb(dirPath, name, thumbSize, meta));
-  ipcMain.handle('fs:ensurePlayable', async (e, filePath) => {
+  ipcMain.handle('fs:ensurePlayable', (e, filePath, id) => {
     const win = BrowserWindow.fromWebContents(e.sender);
-    return ensurePlayable(filePath, (pct) => {
-      if (win && !win.isDestroyed()) win.webContents.send('convert:progress', { filePath, pct });
-    });
+    return ensurePlayable(filePath, pct => {
+      if (win && !win.isDestroyed()) win.webContents.send('convert:progress', { filePath, pct, id });
+    }, 'play:' + id);
   });
-  ipcMain.handle('optimize:folder', async (e, dirPath) => optimizeFolder(BrowserWindow.fromWebContents(e.sender), dirPath));
-  ipcMain.handle('optimize:cancel', () => {
-    optimizeCancelRequested = true;
-    if (activeConvertChild) activeConvertChild.kill();
-    return true;
-  });
-  ipcMain.handle('fs:deleteMedia', async (_e, dirPath, name) => { await deleteMediaIn(dirPath, name); return true; });
-  ipcMain.handle('fs:moveMedia', async (_e, srcDir, dstDir, name) => { await moveMedia(srcDir, dstDir, name); return true; });
-  ipcMain.handle('gbz:merge', (_e, dirPath, names, keepOriginals) => gbzMerge(dirPath, names, !!keepOriginals));
-  ipcMain.handle('gbz:extract', (_e, dirPath, name) => gbzExtract(dirPath, name));
+  ipcMain.handle('optimize:folder', (e, dirPath) => startJob('optimize', (signal, job) =>
+    optimizeFolder(BrowserWindow.fromWebContents(e.sender), dirPath, signal, job)));
+  ipcMain.handle('optimize:cancel', () => cancelJob('optimize'));
+  ipcMain.handle('fs:deleteMedia', async (_e, dirPath, item) => { await deleteMediaIn(dirPath, item); return true; });
+  ipcMain.handle('fs:moveMedia', async (_e, srcDir, dstDir, item) => { await moveMedia(srcDir, dstDir, item); return true; });
+  ipcMain.handle('gbz:merge', (_e, dirPath, items, keepOriginals) => gbzMerge(dirPath, items, !!keepOriginals));
+  ipcMain.handle('gbz:extract', (_e, dirPath, item) => withThumbDirLock(dirPath, async () => {
+    await checkSource(dirPath, item);
+    return gbzExtract(dirPath, item.name);
+  }));
   ipcMain.handle('gbz:list', (_e, gbzPath) => gbzList(gbzPath));
   ipcMain.handle('gbz:extractEntry', (_e, gbzPath, entryName) => gbzExtractEntry(gbzPath, entryName));
   ipcMain.handle('gbz:thumb', (_e, dirPath, name, thumbSize, meta) => gbzThumb(dirPath, name, thumbSize, meta));
@@ -1122,14 +1060,16 @@ app.whenReady().then(() => {
     await updateSettings({ [key]: value });
     return true;
   });
-  ipcMain.handle('convert:cancel', () => {
-    convertCancelRequested = true;
-    if (activeConvertChild) { try { activeConvertChild.kill(); } catch { /* 무시 */ } }
-    return true;
-  });
+  ipcMain.handle('convert:cancel', (_e, id) => cancelJob('play:' + id));
   // 화면 캡쳐
-  ipcMain.handle('capture:start', (_e, dir) => startCapture(dir));
-  ipcMain.handle('capture:startViewer', (_e, dir, rect) => startViewerCapture(dir, rect));
+  let startingCapture = false;
+  const beginCapture = async fn => {
+    if (startingCapture || captureState.overlay) return { ok: false, error: '이미 캡쳐 중입니다.' };
+    startingCapture = true;
+    try { return await fn(); } finally { startingCapture = false; }
+  };
+  ipcMain.handle('capture:start', (_e, dir) => beginCapture(() => startCapture(dir)));
+  ipcMain.handle('capture:startViewer', (_e, dir, rect) => beginCapture(() => startViewerCapture(dir, rect)));
   ipcMain.handle('capture:getScreenshot', () => captureState.image ? captureState.image.toDataURL() : '');
   ipcMain.handle('capture:confirm', (_e, rect) => confirmCapture(rect));
   ipcMain.handle('capture:cancel', () => { cancelCapture(); return true; });
@@ -1182,4 +1122,18 @@ process.on('unhandledRejection', (reason) => {
   console.error('unhandledRejection (흡수됨):', reason);
 });
 
-app.on('before-quit', () => { const gbzTmpDir = path.join(require('os').tmpdir(), 'dentalview-gbz'); fs.rm(gbzTmpDir, { recursive: true, force: true }).catch(() => {}); });
+let quitReady = false, closing = false;
+app.on('before-quit', event => {
+  if (quitReady) return;
+  event.preventDefault();
+  if (closing) return;
+  closing = true;
+  const finish = async () => {
+    await Promise.allSettled([...jobs.keys()].map(cancelJob));
+    await Promise.allSettled([...thumbDirChains.values()]);
+    await Promise.allSettled([...pendingWrites.values()]);
+    await fs.rm(sessionDir, { recursive: true, force: true }).catch(console.error);
+  };
+  Promise.race([finish(), new Promise(resolve => setTimeout(resolve, 5000))])
+    .finally(() => { quitReady = true; app.quit(); });
+});

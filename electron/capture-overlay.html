@@ -120,8 +120,14 @@
         busy = false;
         btnConfirm.disabled = false; btnAgain.disabled = false; btnCancel.disabled = false;
         btnConfirm.textContent = '확인';
+        window.alert((res && res.error) || '저장에 실패했습니다.');
       }
-    } catch (e) { /* 메인에서 복원 처리 */ }
+    } catch (e) {
+      busy = false;
+      btnConfirm.disabled = btnAgain.disabled = btnCancel.disabled = false;
+      btnConfirm.textContent = '확인';
+      window.alert('저장에 실패했습니다.');
+    }
   });
   btnAgain.addEventListener('click', function () { if (!busy) resetSelection(); });
   btnCancel.addEventListener('click', async function () {

@@ -9,7 +9,6 @@ interface Props {
   onIndex: (i: number) => void;
   onExit: () => void;
   /** 변환으로 원본이 .mp4 로 교체됐음을 부모에게 알림 (목록 갱신 + 썸네일 재생성용) */
-  onConverted?: (oldPath: string, newPath: string) => void;
   /** 기본팬으로 지정된 도구 (미설정 시 빨간펜) */
   defaultPen?: PenTool;
   /** 기본 화살표 색상 */
@@ -114,92 +113,87 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
   }
 }
 
-export default function FullViewer({ items, index, mode, onIndex, onExit, onConverted, defaultPen = 'red', defaultArrowColor = 'red', onSetDefaultPen, onSetDefaultArrowColor, onViewerCapture }: Props) {
+export default function FullViewer({ items, index, mode, onIndex, onExit, defaultPen = 'red', defaultArrowColor = 'red', onSetDefaultPen, onSetDefaultArrowColor, onViewerCapture }: Props) {
   const item = items[index];
   const isGbz = item.kind === 'gbz';
   const [gbzEntries, setGbzEntries] = useState<{ name: string; kind: 'image' | 'video' | 'gbz'; size: number; mod: number }[]>([]);
   const [gbzIndex, setGbzIndex] = useState(0);
   // GBZ 토글: false=현재 사진, true=다음 사진 표시
   const [gbzShowNext, setGbzShowNext] = useState(false);
+  const [error, setError] = useState('');
   const [gbzUrl, setGbzUrl] = useState('');
+  const gbzEntry = gbzEntries[gbzIndex + Number(gbzShowNext)];
   useEffect(() => {
-    if (!isGbz) { setGbzEntries([]); setGbzIndex(0); setGbzShowNext(false); setGbzUrl(''); return; }
+    if (!isGbz) return;
     let cancelled = false;
-    setGbzEntries([]);
-    setGbzIndex(0);
-    setGbzShowNext(false);
-    setGbzUrl('');
-    window.api.gbzList(item.path)
-      .then(async (entries) => {
-        if (cancelled || entries.length === 0) return;
-        setGbzEntries(entries);
-        const firstPath = await window.api.gbzExtractEntry(item.path, entries[0].name);
-        if (cancelled) return;
-        setGbzUrl('media://file/' + encodeURIComponent(firstPath));
-      })
-      .catch(() => { if (!cancelled) setGbzEntries([]); });
+    window.api.gbzList(item.path).then(entries => {
+      if (cancelled) return;
+      if (!entries.length) setError('GBZ에 표시할 파일이 없습니다.');
+      setGbzEntries(entries);
+    }).catch(() => { if (!cancelled) setError('GBZ를 읽을 수 없습니다.'); });
     return () => { cancelled = true; };
-  }, [isGbz, item?.path]);
+  }, [isGbz, item.path]);
 
-  const gotoGbz = async (next: number) => {
-    if (!isGbz || next < 0 || next >= gbzEntries.length) return;
-    setGbzShowNext(false);
-    setGbzIndex(next);
-    setStrokes([]);
-    setDraft(null);
-    setView({ z: 1, px: 0, py: 0 });
-    setNat(null);
-    try {
-      const p = await window.api.gbzExtractEntry(item.path, gbzEntries[next].name);
-      setGbzUrl('media://file/' + encodeURIComponent(p));
-    } catch { /* 무시 */ }
-  };
-
-  // GBZ 토글 버튼: 현재 사진 ↔ 다음 사진을 번갈아 표시 (다음 사진이 없으면 비활성화)
-  const toggleGbzNext = async () => {
-    if (!isGbz || gbzIndex >= gbzEntries.length - 1) return;
-    const next = !gbzShowNext;
-    setGbzShowNext(next);
-    setStrokes([]);
-    setDraft(null);
-    setNat(null);
-    try {
-      const p = await window.api.gbzExtractEntry(item.path, gbzEntries[next ? gbzIndex + 1 : gbzIndex].name);
-      setGbzUrl('media://file/' + encodeURIComponent(p));
-    } catch { /* 무시 */ }
-  };
-
-  const originalUrl = isGbz ? gbzUrl : 'media://file/' + encodeURIComponent(item.path);
-  // Chromium 이 못 읽는 포맷(avi/wmv/flv 등)은 ffmpeg 변환본(MP4)을 재생한다
-  // 방어: 5분 초과 동영상은 어떤 경로로 열어도 재생하지 않는다
-  const tooLong = item.kind === 'video' && !!item.unsupportedLong;
-  const [url, setUrl] = useState<string>(tooLong || (item.kind === 'video' && !isBrowserVideo(item.name)) ? '' : originalUrl);
-  const [convertPct, setConvertPct] = useState<number | null>(null);
   useEffect(() => {
-    if (tooLong) { setUrl(''); setConvertPct(null); return; }
-    if (item.kind !== 'video' || isBrowserVideo(item.name)) { setUrl(originalUrl); setConvertPct(null); return; }
+    if (!gbzEntry) return;
     let cancelled = false;
-    setUrl('');
+    setError('');
+    window.api.gbzExtractEntry(item.path, gbzEntry.name).then(p => {
+      if (!cancelled) setGbzUrl('media://file/' + encodeURIComponent(p));
+    }).catch(() => { if (!cancelled) setError('GBZ 항목을 읽을 수 없습니다.'); });
+    return () => { cancelled = true; };
+  }, [item.path, gbzEntry]);
+
+  const gotoGbz = (next: number, preview = false) => {
+    if (!isGbz || !gbzEntries[next + Number(preview)]) return;
+    setGbzShowNext(preview);
+    setGbzIndex(next);
+    if (gbzEntries[next + Number(preview)] === gbzEntry) return;
+    setError('');
+    setGbzUrl('');
+    setStrokes([]);
+    setDraft(null);
+    if (!preview && !gbzShowNext) { fitKeyRef.current = null; setView({ z: 1, px: 0, py: 0 }); }
+    setNat(null);
+  };
+  const toggleGbzNext = () => gotoGbz(gbzIndex, !gbzShowNext);
+
+  const tooLong = item.kind === 'video' && !!item.unsupportedLong;
+  const [convert, setConvert] = useState(item.kind === 'video' && !isBrowserVideo(item.name));
+  const [convertedUrl, setConvertedUrl] = useState('');
+  const [convertPct, setConvertPct] = useState<number | null>(null);
+  const request = useRef('');
+  const url = tooLong ? '' : isGbz ? gbzUrl : convert ? convertedUrl : 'media://file/' + encodeURIComponent(item.path);
+  useEffect(() => {
+    if (!convert || tooLong) return;
+    const id = crypto.randomUUID();
+    request.current = id;
     setConvertPct(0);
-    const srcPath = item.path;
-    const unsub = window.api.onConvertProgress?.((data) => {
-      if (cancelled || data.filePath !== srcPath) return;
-      setConvertPct(data.pct);
+    const unsub = window.api.onConvertProgress(data => {
+      if (data.id === id && request.current === id) setConvertPct(data.pct);
     });
-    window.api.ensurePlayable(srcPath)
-      .then((u) => {
-        if (cancelled) return;
-        setUrl(u);
-        setConvertPct(null);
-        try {
-          const newPath = decodeURIComponent(new URL(u).pathname.replace(/^\//, ''));
-          if (newPath && newPath !== srcPath) onConverted?.(srcPath, newPath);
-        } catch { /* 무시 */ }
-      })
-      .catch(() => { if (!cancelled) { setConvertPct(null); setUrl(originalUrl); } });
-    return () => { cancelled = true; unsub?.(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.path, originalUrl]);
+    window.api.ensurePlayable(item.path, id)
+      .then(u => { if (request.current === id) setConvertedUrl(u); })
+      .catch(e => { if (request.current === id) setError('동영상 변환 실패 · ' + String(e)); })
+      .finally(() => {
+        if (request.current === id) { request.current = ''; setConvertPct(null); }
+      });
+    return () => {
+      unsub();
+      if (request.current === id) {
+        request.current = '';
+        void window.api.cancelConvert(id).catch(console.error);
+      }
+    };
+  }, [item.path, convert, tooLong]);
+
+  const cancelPlayback = () => {
+    const id = request.current;
+    if (!id) return;
+    request.current = '';
+    void window.api.cancelConvert(id).catch(console.error);
+    setError('변환을 취소했습니다. 원본은 유지됩니다.');
+  };
 
 const areaRef = useRef<HTMLDivElement>(null);
 const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -700,7 +694,6 @@ const videoRef = useRef<HTMLVideoElement>(null);
     setPlaying(false);
     setTime(0);
     setDuration(0);
-    setConvertPct(null);
   }, [item?.path]);
 
   return (
@@ -714,17 +707,23 @@ const videoRef = useRef<HTMLVideoElement>(null);
         </div>
       )}
 
-<div style={wrapperStyle}>
-{!url && item.kind === 'video' && item.thumbUrl && (
-  <img src={item.thumbUrl} alt={item.name} draggable={false}
-    style={{ width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
+{error && (
+  <div role="alert" className="absolute inset-0 z-10 flex flex-col gap-4 items-center justify-center bg-black/90 text-white px-6 break-all">
+    <span>{error}</span>
+    {item.kind === 'video' && !convert && !tooLong && (
+      <button className="bg-cyan-700 px-4 py-2 rounded" onClick={() => { setError(''); setConvert(true); }}>
+        원본을 유지하고 재생용으로 변환
+      </button>
+    )}
+    <button className="bg-slate-700 px-4 py-2 rounded" onClick={handleExit}>닫기</button>
+  </div>
 )}
-{!url && item.kind === 'video' && (
+{!url && !error && !tooLong && item.kind === 'video' && (
   <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-300 bg-black/60 z-10 px-4 text-center">
     <div>
       <div>재생 가능한 형식으로 변환 중… {convertPct !== null ? `${convertPct}%` : ''}</div>
       <button
-        onClick={() => window.api.cancelConvert?.()}
+        onClick={cancelPlayback}
         className="mt-3 px-3 py-1.5 rounded bg-slate-700 text-white text-xs hover:bg-slate-600"
       >
         취소
@@ -732,9 +731,15 @@ const videoRef = useRef<HTMLVideoElement>(null);
     </div>
   </div>
 )}
-{url && (isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
+<div style={wrapperStyle}>
+{!url && item.kind === 'video' && item.thumbUrl && (
+  <img src={item.thumbUrl} alt={item.name} draggable={false}
+    style={{ width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
+)}
+{url && (isGbz ? gbzEntry?.kind === 'image' : item.kind === 'image') && (
   <img
     ref={imgRef}
+    onError={() => setError('이미지를 읽을 수 없습니다.')}
     src={url}
     alt={item.name}
     draggable={false}
@@ -749,9 +754,10 @@ const videoRef = useRef<HTMLVideoElement>(null);
     onLoad={(e) => applyNat(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
   />
 )}
-{url && !(isGbz ? gbzEntries[gbzIndex]?.kind === 'image' : item.kind === 'image') && (
+{url && !(isGbz ? gbzEntry?.kind === 'image' : item.kind === 'image') && (
   <video
     ref={videoRef}
+    onError={() => setError('동영상을 재생할 수 없습니다. 파일 또는 코덱을 확인하세요.')}
     src={url}
     autoPlay
     playsInline
@@ -767,6 +773,7 @@ const videoRef = useRef<HTMLVideoElement>(null);
 onLoadedMetadata={(e) => {
                 // 방어: 메타데이터 길이가 5분을 넘으면 재생을 즉시 중단한다
                 if (e.currentTarget.duration > 300) {
+                  setError('5분이 넘는 동영상은 지원하지 않습니다.');
                   e.currentTarget.pause();
                   e.currentTarget.removeAttribute('src');
                   e.currentTarget.load();

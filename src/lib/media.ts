@@ -173,13 +173,15 @@ export async function loadThumbnails(
       }
       if (!isCancelled()) onUpdate(m.name, displayUrl);
     } catch {
-      // 읽기 전용 폴더 등에서 썸네일 생성이 불가능한 경우 빈 프리뷰 대신 실패 상태로 표시
-      if (!canWrite && m.kind === 'video' && !isBrowserVideo(m.name)) {
-        if (!isCancelled()) onUpdate(m.name, null);
-        return;
+      if (isCancelled()) return;
+      if (m.kind === 'video' && isBrowserVideo(m.name) && canWrite) {
+        try {
+          const thumb = await window.api.videoThumb(dirPath, m.name, thumbSize, { size: m.size, mod: m.mod });
+          if (!isCancelled()) onUpdate(m.name, thumb);
+          return;
+        } catch { /* 미리보기 실패로 표시 */ }
       }
-      // 썸네일 생성 실패(지원되지 않는 코덱 등) 시 원본을 그대로 표시해 빈 화면을 방지
-      if (!isCancelled()) onUpdate(m.name, fileUrl(m.path));
+      if (!isCancelled()) onUpdate(m.name, m.kind === 'image' ? fileUrl(m.path) : null);
     }
   };
 
@@ -193,8 +195,8 @@ export async function loadThumbnails(
   await Promise.all([worker(), worker(), worker(), worker()]);
 }
 
-export async function deleteMediaFile(folder: FolderEntry, name: string): Promise<void> {
-  await window.api.deleteMedia(folder.path, name);
+export async function deleteMediaFile(folder: FolderEntry, item: MediaFile): Promise<void> {
+  await window.api.deleteMedia(folder.path, item);
 }
 
 /** 드래그 정렬 결과를 폴더의 .dv_order.json 에 저장 */
@@ -202,8 +204,8 @@ export async function saveFileOrder(folderPath: string, names: string[]): Promis
   await window.api.setFileOrder(folderPath, names);
 }
 
-export async function moveMediaFile(src: FolderEntry, dst: FolderEntry, name: string): Promise<void> {
-  await window.api.moveMedia(src.path, dst.path, name);
+export async function moveMediaFile(src: FolderEntry, dst: FolderEntry, item: MediaFile): Promise<void> {
+  await window.api.moveMedia(src.path, dst.path, item);
 }
 
 export async function clearThumbnails(folder: FolderEntry): Promise<void> {

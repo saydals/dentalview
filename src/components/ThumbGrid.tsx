@@ -5,7 +5,7 @@ interface Props {
   media: MediaFile[];
   size: number;
   onOpen: (index: number) => void;
-  onDelete?: (index: number) => Promise<void> | void;
+  onDelete?: (item: MediaFile) => Promise<void> | void;
   /** 같은 폴더 내 드래그 정렬: draggedIndex 를 targetIndex 앞에 끼워넣기 */
   onReorder?: (draggedIndex: number, targetIndex: number) => void;
   /** GBZ 병합 모드: 선택 순서대로 번호가 부여된 파일명 목록 */
@@ -21,7 +21,7 @@ interface Props {
 
 export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gbzMergeSelection, onGbzMergeClick, onGbzMergeDoubleClick, onGbzExtractClick, gbzNotice }: Props) {
   const [longNotice, setLongNotice] = useState<string | null>(null);
-  const [confirmIndex, setConfirmIndex] = useState<number | null>(null);
+  const [confirmItem, setConfirmItem] = useState<MediaFile | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
@@ -42,7 +42,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
     pressedRef.current = i;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      if (pressedRef.current === i) setConfirmIndex(i);
+      if (pressedRef.current === i) setConfirmItem(media[i]);
       timerRef.current = null;
     }, 1000);
   };
@@ -56,13 +56,13 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
   };
 
   const handleConfirm = async () => {
-    if (confirmIndex === null || !onDelete) return;
+    if (confirmItem === null || !onDelete) return;
     setDeleting(true);
     try {
-      await onDelete(confirmIndex);
+      await onDelete(confirmItem);
     } finally {
       setDeleting(false);
-      setConfirmIndex(null);
+      setConfirmItem(null);
     }
   };
 
@@ -100,8 +100,7 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
               onOpen(i);
             }}
             onDragStart={(e) => {
-              // text/plain(숫자 인덱스): 좌측 폴더 목록에 놓으면 이동, 같은 그리드에 놓으면 정렬
-              e.dataTransfer.setData('text/plain', String(i));
+              e.dataTransfer.setData('application/x-dv-media', m.path);
               e.dataTransfer.effectAllowed = 'move';
               setDraggingIndex(i);
             }}
@@ -116,8 +115,9 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
             onDrop={(e) => {
               e.preventDefault();
               setDragOverIndex(null);
-              const idx = Number(e.dataTransfer.getData('text/plain'));
-              if (!Number.isNaN(idx) && idx !== i) onReorder?.(idx, i);
+              const path = e.dataTransfer.getData('application/x-dv-media');
+              const idx = media.findIndex(item => item.path === path);
+              if (idx >= 0 && idx !== i) onReorder?.(idx, i);
             }}
             onContextMenu={(e) => e.preventDefault()}
             onPointerDown={(e) => {
@@ -205,14 +205,14 @@ export default function ThumbGrid({ media, size, onOpen, onDelete, onReorder, gb
         </div>
       )}
 
-      {confirmIndex !== null && (
+      {confirmItem !== null && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
           <div className="bg-slate-800 border border-slate-600 rounded-lg p-5 w-80 shadow-2xl">
             <p className="text-white text-sm mb-4">이 파일을 삭제하시겠습니까?</p>
-            <p className="text-slate-400 text-xs mb-4 truncate">{media[confirmIndex]?.name}</p>
+            <p className="text-slate-400 text-xs mb-4 truncate">{confirmItem.name}</p>
             <div className="flex justify-end gap-2">
               <button
-                onClick={() => setConfirmIndex(null)}
+                onClick={() => setConfirmItem(null)}
                 disabled={deleting}
                 className="px-3 py-1.5 rounded bg-slate-700 text-slate-200 text-sm hover:bg-slate-600 disabled:opacity-50"
               >

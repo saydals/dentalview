@@ -124,8 +124,7 @@ export default function Header({ thumbSize, onThumbSize, viewMode, onViewMode, o
       const z = await window.api.setUiZoom(next);
       if (typeof z === 'number' && uiZoomRef.current === next) setUiZoom(z);
     } catch {
-      uiZoomRef.current = prev;
-      setUiZoom(prev);
+      window.dispatchEvent(new Event('settings-write-failed'));
     }
   };
 

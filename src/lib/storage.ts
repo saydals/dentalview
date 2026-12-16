@@ -10,7 +10,9 @@ export async function loadAllSettings(): Promise<Record<string, any>> {
 }
 
 export function saveSetting<T>(key: string, value: T): T {
-  window.api?.setSetting(key, value).catch(() => {});
+  window.api?.setSetting(key, value).catch(() => {
+    window.dispatchEvent(new Event('settings-write-failed'));
+  });
   return value;
 }
 

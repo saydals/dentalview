@@ -27,7 +27,9 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [media, setMedia] = useState<MediaFile[]>([]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerPath, setViewerPath] = useState<string | null>(null);
+  const viewerIndex = viewerPath === null ? -1 : media.findIndex(m => m.path === viewerPath);
+  const setViewerIndex = useCallback((index: number) => setViewerPath(media[index]?.path ?? null), [media]);
   const [notice, setNotice] = useState('');
   const [startFolderId, setStartFolderId] = useState<string | null>(null);
   const [captureFolderId, setCaptureFolderId] = useState<string | null>(null);
@@ -36,7 +38,8 @@ export default function App() {
   const [optimizeRunning, setOptimizeRunning] = useState(false);
   const [optimizeResult, setOptimizeResult] = useState<{ total: number; done: number; failedFiles: string[]; cancelled: boolean } | null>(null);
   const [gbzMode, setGbzMode] = useState<'merge' | 'extract' | null>(null);
-  const [gbzSelection, setGbzSelection] = useState<string[]>([]);
+  const [gbzSelection, setGbzSelection] = useState<MediaFile[]>([]);
+  const [readyPath, setReadyPath] = useState<string | null>(null);
   const [gbzConfirm, setGbzConfirm] = useState(false);
   const [gbzBusy, setGbzBusy] = useState(false);
   const [gbzNotice, setGbzNotice] = useState('');
@@ -49,6 +52,11 @@ export default function App() {
 
   const applyRoot = useCallback(
     (rootPathValue: string, name: string, list: FolderEntry[], settings?: Record<string, any>) => {
+      setReadyPath(null);
+      setGbzMode(null);
+      setGbzSelection([]);
+      setGbzConfirm(false);
+      setGbzNotice('');
       setRootPath(rootPathValue);
       setRootName(name);
       // 저장된 폴더 순서 적용 (이름순 기본 정렬 위에 저장 순서를 우선)
@@ -79,7 +87,7 @@ export default function App() {
         null;
       setSelectedId(pick ? pick.id : null);
       setMedia([]);
-      setViewerIndex(null);
+      setViewerPath(null);
     },
     [],
   );
@@ -124,7 +132,9 @@ export default function App() {
         folders.find((f) => f.id === captureFolderId)?.path ??
         folders.find((f) => f.id === selectedId)?.path ??
         null;
-      if (dir) window.api.startViewerCapture(dir, rect).catch(() => {});
+      if (dir) window.api.startViewerCapture(dir, rect).then(res => {
+        if (!res.ok) window.alert(res.error || '캡쳐 실패');
+      }).catch(e => window.alert(String(e)));
     },
     [captureFolderId, folders, selectedId],
   );
@@ -138,13 +148,19 @@ export default function App() {
     return () => { off?.(); };
   }, [folders, selectedId]);
 
+  useEffect(() => {
+    const failed = () => setNotice('설정을 저장하지 못했습니다. 저장 공간과 폴더 권한을 확인하세요.');
+    window.addEventListener('settings-write-failed', failed);
+    return () => window.removeEventListener('settings-write-failed', failed);
+  }, []);
+
   // 시작: 설정 로드 + 마지막 폴더 복원
   useEffect(() => {
     (async () => {
       const s = await loadAllSettings();
       settingsLoaded.current = true;
-      if (typeof s.thumbSize === 'number') setThumbSize(s.thumbSize);
-      if (s.viewMode) setViewMode(s.viewMode as ViewMode);
+      if (Number.isInteger(s.thumbSize) && s.thumbSize >= 16 && s.thumbSize <= 2048) setThumbSize(s.thumbSize);
+      if (['original', 'auto', 'fit-width', 'fit-height'].includes(s.viewMode)) setViewMode(s.viewMode as ViewMode);
       if (s.defaultPen === 'red' || s.defaultPen === 'yellow' || s.defaultPen === 'blue' || s.defaultPen === 'arrow') setDefaultPen(s.defaultPen);
       if (s.defaultArrowColor === 'red' || s.defaultArrowColor === 'yellow' || s.defaultArrowColor === 'blue') setDefaultArrowColor(s.defaultArrowColor);
       const lastRoot: string | undefined = s.lastRootPath;
@@ -231,13 +247,13 @@ export default function App() {
       setGbzNotice(item.kind === 'gbz' ? 'GBZ는 병합할 수 없습니다' : '사진만 선택할 수 있습니다');
       return;
     }
-    setGbzSelection((prev) => (prev.includes(item.name) ? prev.filter((n) => n !== item.name) : [...prev, item.name]));
+    setGbzSelection((prev) => (prev.some(m => m.path === item.path) ? prev.filter(m => m.path !== item.path) : [...prev, item]));
   }, [media]);
 
   const handleGbzMergeDoubleClick = useCallback((index: number) => {
     exitGbzMode();
     setViewerIndex(index);
-  }, [exitGbzMode]);
+  }, [exitGbzMode, setViewerIndex]);
 
   const handleGbzExtractClick = useCallback(async (index: number) => {
     const item = media[index];
@@ -249,7 +265,7 @@ export default function App() {
     }
     setGbzBusy(true);
     try {
-      await window.api.gbzExtract(folder.path, item.name);
+      await window.api.gbzExtract(folder.path, item);
       setGbzNotice('압축이 풀렸습니다');
       setReloadToken((x) => x + 1);
       exitGbzMode();
@@ -266,12 +282,13 @@ export default function App() {
     if (!folder || gbzBusy) return;
     setGbzBusy(true);
     try {
-      await window.api.gbzMerge(folder.path, gbzSelection, keepOriginals);
+      const { failedDeletes } = await window.api.gbzMerge(folder.path, gbzSelection, keepOriginals);
+      if (failedDeletes.length) setNotice('병합 완료 · 원본 삭제 실패 ' + failedDeletes.join(', '));
       setReloadToken((x) => x + 1);
       exitGbzMode();
     } catch (e) {
       console.error(e);
-      setGbzNotice('병합에 실패했습니다');
+      setGbzNotice('병합 실패 · ' + String(e));
       setGbzConfirm(false);
     } finally {
       setGbzBusy(false);
@@ -306,7 +323,7 @@ export default function App() {
           setOptimizeResult({ total: res.total, done: res.done, failedFiles: res.failedFiles, cancelled: res.cancelled });
         }
       })
-      .catch((e) => console.error(e))
+      .catch((e) => { setNotice('최적화 실패 · ' + String(e)); setReloadToken(x => x + 1); })
       .finally(() => {
         setOptimizeRunning(false);
         setOptimize(null);
@@ -319,29 +336,34 @@ export default function App() {
   }, []);
 
   const handleDeleteMedia = useCallback(
-    async (index: number) => {
-      const item = media[index];
-      const folder = folders.find((f) => f.id === selectedId);
-      if (!item || !folder) return;
-      try { await deleteMediaFile(folder, item.name); } catch (e) { console.error('delete failed', e); }
-      setMedia((prev) => prev.filter((_, i) => i !== index));
-    },
-    [media, folders, selectedId],
+    async (item: MediaFile) => {
+      const folder = folders.find(f => f.id === selectedId);
+      if (!folder || readyPath !== folder.path) return;
+      try {
+        await deleteMediaFile(folder, item);
+        setMedia(prev => prev.filter(m => m.path !== item.path));
+      } catch (e) {
+        setNotice('삭제 실패 · ' + String(e));
+        setReloadToken(x => x + 1);
+      }
+    }, [folders, selectedId, readyPath],
   );
 
   const handleMoveMedia = useCallback(
-    async (targetFolderId: string, index: number) => {
+    async (targetFolderId: string, sourcePath: string) => {
       if (targetFolderId === selectedId) return;
-      const item = media[index];
-      const srcFolder = folders.find((f) => f.id === selectedId);
-      const dstFolder = folders.find((f) => f.id === targetFolderId);
-      if (!item || !srcFolder || !dstFolder) return;
+      const item = media.find(m => m.path === sourcePath);
+      const srcFolder = folders.find(f => f.id === selectedId);
+      const dstFolder = folders.find(f => f.id === targetFolderId);
+      if (!item || !srcFolder || !dstFolder || readyPath !== srcFolder.path) return;
       try {
-        await moveMediaFile(srcFolder, dstFolder, item.name);
-        setMedia((prev) => prev.filter((_, i) => i !== index));
-      } catch (e) { console.error('move failed', e); }
-    },
-    [media, folders, selectedId],
+        await moveMediaFile(srcFolder, dstFolder, item);
+        setMedia(prev => prev.filter(m => m.path !== item.path));
+      } catch (e) {
+        setNotice('이동 실패 · ' + String(e));
+        setReloadToken(x => x + 1);
+      }
+    }, [media, folders, selectedId, readyPath],
   );
 
   // 같은 폴더 내 파일 드래그 정렬: 대상 파일 앞에 끼워넣고 .dv_order.json 에 저장
@@ -356,7 +378,7 @@ export default function App() {
         if (at < 0) return prev;
         const next = [...without];
         next.splice(at, 0, prev[draggedIndex]);
-        saveFileOrder(folder.path, next.map((m) => m.name)).catch(() => {});
+        saveFileOrder(folder.path, next.map((m) => m.name)).catch(e => setNotice('정렬 저장 실패 · ' + String(e)));
         return next;
       });
     },
@@ -364,6 +386,12 @@ export default function App() {
   );
 
   const selectFolder = (id: string) => {
+    if (id === selectedId) return;
+    exitGbzMode();
+    setViewerPath(null);
+    setMedia([]);
+    setReadyPath(null);
+    setNotice('');
     setSelectedId(id);
     if (rootPath) saveSetting('lastFolder:' + rootPath, id);
   };
@@ -394,15 +422,21 @@ export default function App() {
       });
     };
     (async () => {
-      // 세션 캐시가 있으면 먼저 즉시 표시하고, 실제 목록으로 백그라운드 갱신한다
       const cached = folderCacheRef.current.get(cacheKey);
-      if (cached && cached.items.length > 0) {
-        setMedia(cached.items);
-        setProgress({ done: cached.items.length, total: cached.items.length });
+      let list: MediaFile[];
+      try {
+        list = await window.api.listMedia(folder.path, thumbSize);
+      } catch (e) {
+        if (!isCancelled()) {
+          setMedia([]);
+          setViewerPath(null);
+          setReadyPath(null);
+          setNotice('폴더 조회 실패 · ' + String(e));
+        }
+        return;
       }
-      let list: MediaFile[] = [];
-      try { list = await window.api.listMedia(folder.path, thumbSize); } catch (e) { console.error(e); return; }
       if (isCancelled()) return;
+      setReadyPath(folder.path);
       const prevByName = new Map((cached?.items ?? []).map((m) => [m.name, m]));
       const pending = list.map((m) => {
         const prev = prevByName.get(m.name);
@@ -411,10 +445,11 @@ export default function App() {
         }
         return { ...m, thumbUrl: undefined, state: 'pending' as const };
       });
+      setViewerPath(current => current && pending.some(m => m.path === current) ? current : null);
       setMedia(pending);
-      setProgress({ done: 0, total: pending.length });
       let done = 0;
       const stillPending = pending.filter((m) => m.state !== 'ready');
+      setProgress({ done: 0, total: stillPending.length });
       await loadThumbnails(
         folder,
         stillPending,
@@ -457,34 +492,10 @@ export default function App() {
     window.api.quit();
   };
 
-  const closeViewer = useCallback(() => setViewerIndex(null), []);
-
-  // 변환으로 파일이 .mp4 로 교체됨: 목록 항목을 새 경로/이름으로 갱신하고 썸네일 재생성
-  const handleConverted = useCallback(
-    (oldPath: string, newPath: string) => {
-      const newName = newPath.split(/[\\/]/).pop() || newPath;
-      setMedia((prev) =>
-        prev.map((m) =>
-          m.path === oldPath ? { ...m, path: newPath, name: newName, thumbUrl: undefined, state: 'pending' as const } : m,
-        ),
-      );
-      // 새 이름으로 썸네일 생성 (폴더 정보는 경로에서 도출)
-      const folderPath = newPath.slice(0, newPath.length - newName.length).replace(/[\\/]+$/, '');
-      if (!folderPath) return;
-      const entry: MediaFile = {
-        name: newName, kind: 'video', path: newPath, size: 0, mod: 0,
-        thumbPath: '', state: 'pending',
-      };
-      if (resettingThumbs.current) return;
-      const generation = thumbGeneration.current;
-      loadThumbnails({ id: folderPath, name: '', path: folderPath }, [entry], thumbSize, (name, url) => {
-        setMedia((prev) => prev.map((m) => (m.name === name ? { ...m, thumbUrl: url ?? undefined, state: url ? ('ready' as const) : ('error' as const) } : m)));
-      }, () => generation !== thumbGeneration.current).catch(() => {});
-    },
-    [thumbSize],
-  );
+  const closeViewer = useCallback(() => setViewerPath(null), []);
 
   const selected = folders.find((f) => f.id === selectedId);
+  const ready = selected != null && readyPath === selected.path;
   return (
     <div className="h-screen flex flex-col bg-slate-950 text-slate-100">
       <Header
@@ -501,13 +512,15 @@ export default function App() {
             folders.find((f) => f.id === captureFolderId)?.path ??
             folders.find((f) => f.id === selectedId)?.path ??
             null;
-          if (dir) window.api.startCapture(dir).catch(() => {});
+          if (dir) window.api.startCapture(dir).then(res => {
+            if (!res.ok) setNotice(res.error || '캡쳐 실패');
+          }).catch(e => setNotice(String(e)));
         }}
         captureDisabled={!captureFolderId && !selectedId}
         onOptimizeVideos={handleOptimizeVideos}
-        optimizeDisabled={!selectedId || optimizeRunning}
+        optimizeDisabled={!ready || optimizeRunning || gbzBusy}
         onGbz={handleGbzHeader}
-        gbzDisabled={!selectedId || gbzBusy}
+        gbzDisabled={!ready || gbzBusy}
         gbzActive={gbzMode !== null}
         gbzMergeCount={gbzMode === 'merge' ? gbzSelection.length : 0}
         onGbzMenuAction={(action) => (action === 'merge' ? startGbzMerge() : startGbzExtract())}
@@ -550,11 +563,15 @@ export default function App() {
             onSetCaptureFolder={handleSetCaptureFolder}
           />
           <main className="flex-1 min-w-0 flex flex-col">
+            {notice && <div role="alert" className="flex justify-between gap-3 px-4 py-2 bg-amber-950 text-amber-100">
+              <span className="break-all">{notice}</span>
+              <button onClick={() => { setNotice(''); setReloadToken(x => x + 1); }}>새로고침</button>
+            </div>}
             <div className="flex-1 overflow-auto">
-              {media.length === 0 && selected ? (
+              {!ready ? <div className="p-4 text-slate-400">{notice ? '' : '목록을 읽는 중…'}</div> : media.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-slate-500 text-sm">이 폴더에 표시할 이미지, 동영상 또는 GBZ 파일이 없습니다.</div>
               ) : (
-                <ThumbGrid media={media} size={thumbSize} onOpen={setViewerIndex} onDelete={handleDeleteMedia} onReorder={handleReorderMedia} gbzMergeSelection={gbzMode === 'merge' ? gbzSelection : null} onGbzMergeClick={gbzMode === 'merge' ? handleGbzMergeClick : undefined} onGbzMergeDoubleClick={gbzMode === 'merge' ? handleGbzMergeDoubleClick : undefined} onGbzExtractClick={gbzMode === 'extract' ? handleGbzExtractClick : undefined} gbzNotice={gbzNotice} />
+                <ThumbGrid key={selected.path} media={media} size={thumbSize} onOpen={setViewerIndex} onDelete={handleDeleteMedia} onReorder={handleReorderMedia} gbzMergeSelection={gbzMode === 'merge' ? gbzSelection.map(item => item.name) : null} onGbzMergeClick={gbzMode === 'merge' ? handleGbzMergeClick : undefined} onGbzMergeDoubleClick={gbzMode === 'merge' ? handleGbzMergeDoubleClick : undefined} onGbzExtractClick={gbzMode === 'extract' ? handleGbzExtractClick : undefined} gbzNotice={gbzNotice} />
               )}
             </div>
             <footer className="h-8 shrink-0 flex items-center gap-4 px-4 text-xs text-slate-400 bg-slate-900 border-t border-slate-800">
@@ -571,8 +588,8 @@ export default function App() {
         </div>
       )}
 
-      {viewerIndex !== null && media[viewerIndex] && (
-        <FullViewer items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} onConverted={handleConverted} defaultPen={defaultPen} defaultArrowColor={defaultArrowColor} onSetDefaultPen={setDefaultPen} onSetDefaultArrowColor={setDefaultArrowColor} onViewerCapture={handleViewerCapture} />
+      {viewerIndex >= 0 && media[viewerIndex] && (
+        <FullViewer key={media[viewerIndex].path} items={media} index={viewerIndex} mode={viewMode} onIndex={setViewerIndex} onExit={closeViewer} defaultPen={defaultPen} defaultArrowColor={defaultArrowColor} onSetDefaultPen={setDefaultPen} onSetDefaultArrowColor={setDefaultArrowColor} onViewerCapture={handleViewerCapture} />
       )}
 
       {optimizeRunning && optimize && (
